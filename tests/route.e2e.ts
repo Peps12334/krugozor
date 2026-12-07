@@ -26,6 +26,9 @@ test('урок, восстановление ответа и прогресса,
     expect(await page.locator('.hero-art img').evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 
+    const initialAction = await page.getByRole('button', { name: 'Начать' }).boundingBox();
+    const initialDock = await page.getByRole('navigation').boundingBox();
+    expect(initialAction!.y + initialAction!.height).toBeLessThan(initialDock!.y);
     await page.getByRole('button', { name: 'Начать' }).click();
     await page.getByRole('button', { name: /каждую страницу набирают один раз/i }).click();
     await expect(page.getByRole('heading', { name: 'Верно!' })).toBeVisible();

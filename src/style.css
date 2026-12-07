@@ -172,3 +172,11 @@ svg { flex-shrink: 0; vertical-align: middle; }
   *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
 }
 html { scroll-padding-bottom: calc(80px + var(--safe-bottom)); }
+
+@media (max-width: 620px) {
+  .hero-art { min-height: 153px; }
+}
+@media (max-width: 620px) and (max-height: 620px) {
+  .hero-art { order: 1; min-height: 135px; }
+  .hero-content { padding-bottom: 15px; }
+}
