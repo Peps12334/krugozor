@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, BarChart3, Bike, BookOpen, Box, Check,
-  ChevronRight, Clock3, Compass, Globe2, Landmark, Lightbulb, LockKeyhole, Radio, RotateCcw,
-  Snowflake, Sparkles, TrainFront, X,
+  ArrowLeft, ArrowRight, ArrowUpRight, BarChart3, BookOpen, Check,
+  ChevronRight, Clock3, Compass, Landmark, LockKeyhole, RotateCcw, X,
 } from 'lucide-react';
 import { lessons, routeTitle } from './lessons';
 import type { Lesson } from './lessons';
@@ -10,7 +9,6 @@ import type { Answer, Phase, Progress } from '../server/db';
 import { getProgress, saveAnswer, telegram } from './service';
 import type { Snapshot } from './service';
 
-const icons = { book: BookOpen, train: TrainFront, radio: Radio, bulb: Lightbulb, bike: Bike, snow: Snowflake, box: Box, globe: Globe2 };
 const tabs = [
   { id: 'today', label: 'Сегодня', icon: Compass },
   { id: 'topics', label: 'Темы', icon: BookOpen },
@@ -27,9 +25,8 @@ const questionCount = (count: number) => `${count} ${count === 1 ? 'вопрос
 const errorMessage = (error: unknown) =>
   error instanceof Error && error.name !== 'TypeError' ? error.message : 'Связь прервалась. Попробуйте ещё раз.';
 
-function LessonIcon({ lesson, size = 22 }: { lesson: Lesson; size?: number }) {
-  const Icon = icons[lesson.icon as keyof typeof icons] ?? BookOpen;
-  return <Icon size={size} strokeWidth={1.7} aria-hidden />;
+function LessonThumbnail({ lesson }: { lesson: Lesson }) {
+  return <img className="lesson-thumbnail" src={`/${lesson.illustration.file}.webp`} alt="" loading="lazy" />;
 }
 
 function RouteMeter({ count }: { count: number }) {
@@ -52,6 +49,7 @@ export function App() {
   const [activity, setActivity] = useState<Activity>();
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const pageRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const feedbackRef = useRef<HTMLHeadingElement>(null);
   const revision = useRef(0);
@@ -82,7 +80,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    window.scrollTo(0, 0);
+    pageRef.current?.scrollTo(0, 0);
     if (activity) titleRef.current?.focus({ preventScroll: true });
   }, [tab, activity?.lesson.id, activity?.phase, activity?.result]);
 
@@ -99,7 +97,7 @@ export function App() {
     setError('');
     setActivity(undefined);
     setTab(destination);
-    window.scrollTo(0, 0);
+    pageRef.current?.scrollTo(0, 0);
     void refresh();
   }
 
@@ -148,14 +146,15 @@ export function App() {
       </div>
     </header>
 
-    <main className={`frame main ${activity ? 'activity' : ''}`}>
+    <main className="page-scroll" ref={pageRef}>
+    <div className={`frame main ${activity ? 'activity' : ''}`}>
       {!progress ? <section className="state-box" aria-live="polite">
         <h1>{error ? 'Не удалось открыть Кругозор' : 'Загружаем Кругозор…'}</h1>
         {error && <><p role="alert">{error}</p><button className="button primary" onClick={refresh}>Попробовать ещё раз</button></>}
       </section> : activity && question ? <>
         <button className="text-button back" onClick={() => navigate(tab)} disabled={pending}><ArrowLeft size={17} aria-hidden /> Назад</button>
         {activity.result ? <section className="result panel">
-          <span className="result-mark">{isReview ? <RotateCcw aria-hidden /> : <Sparkles aria-hidden />}</span>
+          <span className="result-mark">{isReview ? <RotateCcw aria-hidden /> : <Check aria-hidden />}</span>
           <div className="eyebrow">{isReview ? 'Повторение' : 'Итог урока'}</div>
           <h1 ref={titleRef} tabIndex={-1}>{isReview ? 'Идею освежили' : 'Урок завершён'}</h1>
           <p className="takeaway">{activity.lesson.takeaway}</p>
@@ -206,17 +205,17 @@ export function App() {
       </> : <>
         {error && <p className="error" role="alert">{error} <button className="text-button" onClick={refresh}>Обновить</button></p>}
         {tab === 'today' && <>
-          <div className="page-intro"><div className="eyebrow"><span className="line" /> 5 минут в день</div><h1>Сегодня<span>.</span></h1><p>Одна идея, которую стоит запомнить.</p></div>
-          {next ? <article className={`hero ${next.id !== 'printing' ? 'hero-icon' : ''}`}>
-            <div className="hero-art" aria-hidden>
-              {next.id === 'printing' ? <img src="/printing-press.webp" alt="" /> : <div className="hero-object"><LessonIcon lesson={next} size={104} /></div>}
-              <span className="image-caption">{next.title} <span>·</span> {next.era}</span>
-            </div>
+          <div className="page-intro today-intro"><h1>Сегодня<span>.</span></h1></div>
+          {next ? <article className="hero">
             <div className="hero-content">
-              <div className="hero-meta"><span><Sparkles size={16} aria-hidden /> Вопрос дня</span><span className="duration"><Clock3 size={15} aria-hidden /> 5 минут</span></div>
+              <div className="hero-meta"><span className="eyebrow">Вопрос дня</span><span className="duration"><Clock3 size={15} aria-hidden /> 5 минут</span></div>
               <h2>{next.main.prompt}</h2>
               <button className="button primary" onClick={() => start(next)}>{progress.lessons[next.id]?.main ? 'Продолжить' : 'Начать'} <ArrowRight size={20} aria-hidden /></button>
             </div>
+            <figure className={`hero-art ${next.id === 'printing' ? 'hero-art-engraving' : ''}`}>
+              <img src={`/${next.illustration.file}.webp`} alt="" />
+              <figcaption className="image-caption"><strong>{next.illustration.caption}</strong><span>{next.era}</span></figcaption>
+            </figure>
           </article> : <section className="state-box panel"><h2>Маршрут пройден</h2><p>Все восемь уроков позади. Возвращайся к идеям, когда придёт время повторения.</p><button className="button secondary" onClick={() => navigate('progress')}>Посмотреть прогресс <ArrowRight size={18} aria-hidden /></button></section>}
           {due.length > 0 && <ReviewCard due={due.length} onStart={() => startReview()} />}
           <section className="route-block">
@@ -238,7 +237,7 @@ export function App() {
               {lessons.map((lesson, index) => {
                 const done = progress.lessons[lesson.id]?.completed;
                 const current = next?.id === lesson.id;
-                return <li key={lesson.id}><span className="list-number">{numeral(index + 1)}</span><span className="tile-icon"><LessonIcon lesson={lesson} /></span>
+                return <li key={lesson.id}><span className="list-number">{numeral(index + 1)}</span><LessonThumbnail lesson={lesson} />
                   <span className="lesson-name"><strong>{lesson.title}</strong><span>{lesson.era}</span></span>
                   {done ? <span className="finished"><Check size={17} aria-hidden /> Пройден</span> : current
                     ? <button className="button secondary" onClick={() => start(lesson)}>{progress.lessons[lesson.id]?.main ? 'Продолжить' : 'Начать'} <ArrowRight size={16} aria-hidden /></button>
@@ -258,12 +257,19 @@ export function App() {
             <h2>Пройденные уроки</h2>
             <RouteMeter count={completed.length} />
             {completed.length ? <ul className="lesson-list completed-list">{completed.map(lesson =>
-              <li key={lesson.id}><span className="tile-icon"><LessonIcon lesson={lesson} /></span><span className="lesson-name"><strong>{lesson.title}</strong><span>{lesson.takeaway}</span></span><Check className="finished" size={20} aria-label="Пройден" /></li>
+              <li key={lesson.id}><LessonThumbnail lesson={lesson} /><span className="lesson-name"><strong>{lesson.title}</strong><span>{lesson.takeaway}</span></span><Check className="finished" size={20} aria-label="Пройден" /></li>
             )}</ul> : <p className="muted">Здесь появятся идеи из первого урока.</p>}
           </section>
+          <details className="data-note">
+            <summary>Как хранятся данные</summary>
+            {progress.demo
+              ? <p>В локальном демо вместо идентификатора Telegram используется случайный идентификатор браузера в cookie. Ответы и расписание повторений сохраняются в PostgreSQL отдельно от прогресса Telegram.</p>
+              : <p>Кругозор использует ваш идентификатор Telegram, чтобы узнавать вас при новом открытии. Ответы, пройденные уроки и даты повторений сохраняются в базе Neon PostgreSQL. Приложение размещено на Vercel.</p>}
+          </details>
         </>}
       </>}
-      {progress?.demo && !activity && <div className="demo-label"><ArrowDownRight size={14} aria-hidden /> Локальное демо</div>}
+      {progress?.demo && !activity && <p className="demo-label">Локальное демо</p>}
+    </div>
     </main>
     <footer className="dock">
       <nav className="frame dock-inner" aria-label="Основная навигация">{tabs.map(({ id, label, icon: Icon }) =>

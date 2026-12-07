@@ -9,8 +9,8 @@ export type Question = {
 export type Lesson = {
   id: string;
   title: string;
-  icon: string;
   era: string;
+  illustration: { file: string; caption: string };
   takeaway: string;
   source: string;
   main: Question;
@@ -22,7 +22,8 @@ export const routeTitle = 'Как изобретения меняли повсе
 
 export const lessons: Lesson[] = [
   {
-    id: 'printing', title: 'Печатный станок', icon: 'book', era: 'XV век',
+    id: 'printing', title: 'Печатный станок', era: 'XV век',
+    illustration: { file: 'printing-press', caption: 'Ручной печатный станок' },
     takeaway: 'Тираж делит работу по подготовке страницы между многими экземплярами. Так один текст может найти читателей в разных местах.',
     source: 'https://www.lib.uchicago.edu/collex/exhibits/a-pressing-call-500-years-of-women-printing/a-short-history-of-printing/',
     main: {
@@ -46,7 +47,8 @@ export const lessons: Lesson[] = [
     },
   },
   {
-    id: 'railway', title: 'Железная дорога и время', icon: 'train', era: 'XIX век',
+    id: 'railway', title: 'Железная дорога и время', era: 'XIX век',
+    illustration: { file: 'railway-clock', caption: 'Станционные часы' },
     takeaway: 'Общее время позволяет согласовать действия в разных городах. Железная дорога сделала это бытовой необходимостью.',
     source: 'https://www.networkrail.co.uk/stories/180-years-of-railway-time/',
     main: {
@@ -69,7 +71,8 @@ export const lessons: Lesson[] = [
     },
   },
   {
-    id: 'telegraph', title: 'Электрический телеграф', icon: 'radio', era: 'XIX век',
+    id: 'telegraph', title: 'Электрический телеграф', era: 'XIX век',
+    illustration: { file: 'telegraph-key', caption: 'Телеграфный ключ' },
     takeaway: 'Телеграф отделил скорость сообщения от скорости человека, лошади или поезда, которые раньше перевозили письмо.',
     source: 'https://www.loc.gov/collections/samuel-morse-papers/articles-and-essays/invention-of-the-telegraph/',
     main: {
@@ -92,7 +95,8 @@ export const lessons: Lesson[] = [
     },
   },
   {
-    id: 'electricity', title: 'Свет из розетки', icon: 'bulb', era: 'XIX век',
+    id: 'electricity', title: 'Свет из розетки', era: 'XIX век',
+    illustration: { file: 'incandescent-bulb', caption: 'Лампа накаливания' },
     takeaway: 'Чтобы изобретение вошло в быт, одной удачной вещи бывает мало. Электрическому свету понадобились станции, провода и подключение домов.',
     source: 'https://blogs.loc.gov/maps/2024/10/lighting-america-the-early-adoption-of-electric-light/',
     main: {
@@ -115,7 +119,8 @@ export const lessons: Lesson[] = [
     },
   },
   {
-    id: 'bicycle', title: 'Велосипед для города', icon: 'bike', era: 'XIX век',
+    id: 'bicycle', title: 'Велосипед для города', era: 'XIX век',
+    illustration: { file: 'safety-bicycle', caption: 'Велосипед с цепным приводом' },
     takeaway: 'Цепной привод дал велосипеду скорость без огромного ведущего колеса, а низкая посадка сделала поездки доступнее.',
     source: 'https://www.si.edu/stories/19th-century-bicycle-craze',
     main: {
@@ -138,7 +143,8 @@ export const lessons: Lesson[] = [
     },
   },
   {
-    id: 'fridge', title: 'Холодильник дома', icon: 'snow', era: 'XX век',
+    id: 'fridge', title: 'Холодильник дома', era: 'XX век',
+    illustration: { file: 'monitor-top', caption: 'Холодильник Monitor Top' },
     takeaway: 'Надёжный домашний холод даёт больше контроля над запасами продуктов и временем покупок.',
     source: 'https://americanhistory.si.edu/explore/exhibitions/object-project/online/refrigerators/videos',
     main: {
@@ -161,7 +167,8 @@ export const lessons: Lesson[] = [
     },
   },
   {
-    id: 'container', title: 'Контейнер и мировая торговля', icon: 'box', era: 'XX век',
+    id: 'container', title: 'Контейнер и мировая торговля', era: 'XX век',
+    illustration: { file: 'shipping-container', caption: 'Перегрузка контейнера' },
     takeaway: 'Стандартный контейнер перемещают между судном, поездом и грузовиком целиком, не перегружая коробки по одной.',
     source: 'https://seahistory.org/maritime-nation/global-trade/',
     main: {
@@ -184,7 +191,8 @@ export const lessons: Lesson[] = [
     },
   },
   {
-    id: 'web', title: 'Всемирная паутина', icon: 'globe', era: 'XX век',
+    id: 'web', title: 'Всемирная паутина', era: 'XX век',
+    illustration: { file: 'web-workstation', caption: 'Рабочая станция раннего веба' },
     takeaway: 'Веб связал документы с разных компьютеров ссылками. Найти нужный текст стало проще, чем заранее собирать его копии.',
     source: 'https://www.computerhistory.org/revolution/the-web/20/385',
     main: {

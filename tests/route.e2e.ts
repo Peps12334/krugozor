@@ -29,7 +29,18 @@ test('урок, восстановление ответа и прогресса,
     const initialAction = await page.getByRole('button', { name: 'Начать' }).boundingBox();
     const initialDock = await page.getByRole('navigation').boundingBox();
     expect(initialAction!.y + initialAction!.height).toBeLessThan(initialDock!.y);
-    await page.getByRole('button', { name: 'Начать' }).click();
+    const standardViewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 480 });
+    await page.evaluate(() => document.documentElement.style.setProperty('--tg-content-safe-area-inset-bottom', '34px'));
+    const compactAction = await page.getByRole('button', { name: 'Начать' }).boundingBox();
+    const compactDock = await page.locator('.dock').boundingBox();
+    expect(compactAction!.y + compactAction!.height).toBeLessThan(compactDock!.y);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Начать' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.setViewportSize(standardViewport);
+    await page.evaluate(() => document.documentElement.style.removeProperty('--tg-content-safe-area-inset-bottom'));
     await page.getByRole('button', { name: /каждую страницу набирают один раз/i }).click();
     await expect(page.getByRole('heading', { name: 'Верно!' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Источник' })).toHaveAttribute('href', /^https:/);
@@ -42,7 +53,7 @@ test('урок, восстановление ответа и прогресса,
     await page.getByRole('button', { name: 'К итогам' }).click();
     await expect(page.getByRole('heading', { name: 'Урок завершён' })).toBeVisible();
     await expect(page.getByText('Вернёмся к этой идее 10 декабря.')).toBeVisible();
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.getByRole('main').evaluate(main => main.scrollTo(0, main.scrollHeight));
     const nav = await page.getByRole('navigation').boundingBox();
     const action = await page.getByRole('button', { name: 'На главную' }).boundingBox();
     expect(action!.y + action!.height).toBeLessThan(nav!.y);
@@ -54,6 +65,8 @@ test('урок, восстановление ответа и прогресса,
     await expect(page.getByRole('listitem')).toHaveCount(8);
     await page.getByRole('button', { name: 'Прогресс' }).click();
     await expect(page.getByText('10 декабря')).toBeVisible();
+    await page.getByText('Как хранятся данные', { exact: true }).click();
+    await expect(page.getByText(/идентификатор браузера в cookie/)).toBeVisible();
 
     now = new Date('2026-12-10T12:00:00Z');
     await page.reload();
