@@ -1,0 +1,8 @@
+.git
+.env
+.env.*
+.local-postgres
+node_modules
+dist
+test-results
+playwright-report

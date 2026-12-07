@@ -1,0 +1,38 @@
+{
+  "name": "krugozor",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "tsx --test tests/*.test.ts",
+    "dev": "tsx watch server/local.ts --dev",
+    "start": "tsx server/local.ts",
+    "build": "tsc --noEmit && vite build",
+    "test:e2e": "playwright test",
+    "bot:setup": "tsx server/setup-bot.ts"
+  },
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.2",
+    "@fontsource/lora": "^5.3.1",
+    "express": "^5.3.0",
+    "lucide-react": "^1.88.0",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "private": true
+}
