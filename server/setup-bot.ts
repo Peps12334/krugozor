@@ -1,5 +1,5 @@
 import { loadEnvFile } from 'node:process';
-import { botRequest } from './telegram';
+import { botRequest } from './telegram.js';
 
 try { loadEnvFile(); } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

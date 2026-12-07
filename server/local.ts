@@ -1,6 +1,6 @@
 import express from 'express';
 import { loadEnvFile } from 'node:process';
-import { createLearnApp, createBotApp } from './http';
+import { createLearnApp, createBotApp } from './http.js';
 
 try { loadEnvFile(); } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

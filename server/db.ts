@@ -1,7 +1,7 @@
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
-import { addDays, nextReview } from './calendar';
-import { lessons } from '../src/lessons';
+import { addDays, nextReview } from './calendar.js';
+import { lessons } from '../src/lessons.js';
 
 export type Phase = 'main' | 'apply' | 'review';
 export type Answer = { lessonId: string; phase: Phase; round: number; choice: number; correct: boolean };

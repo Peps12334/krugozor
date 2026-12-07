@@ -1,11 +1,11 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'node:crypto';
-import { lessons } from '../src/lessons';
-import { AnswerError, createStore } from './db';
-import type { Phase } from './db';
-import { localDay } from './calendar';
-import { botRequest, sameSecret, validateInitData } from './telegram';
+import { lessons } from '../src/lessons.js';
+import { AnswerError, createStore } from './db.js';
+import type { Phase } from './db.js';
+import { localDay } from './calendar.js';
+import { botRequest, sameSecret, validateInitData } from './telegram.js';
 
 const demoCookie = 'krugozor_demo';
 const demoId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;

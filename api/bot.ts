@@ -1,3 +1,3 @@
-import { createBotApp } from '../server/http';
+import { createBotApp } from '../server/http.js';
 
 export default createBotApp();

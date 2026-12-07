@@ -1,3 +1,3 @@
-import { createLearnApp } from '../server/http';
+import { createLearnApp } from '../server/http.js';
 
 export default createLearnApp();
