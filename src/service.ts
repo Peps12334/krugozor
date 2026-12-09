@@ -1,4 +1,5 @@
-import type { Answer, Progress } from '../server/db';
+import type { ChoiceAnswer, Progress } from '../server/db';
+import type { ReviewAssessment } from './review-contract';
 
 type Telegram = {
   initData: string;
@@ -31,20 +32,28 @@ export async function connectTelegram() {
 
 export type Snapshot = Progress & { demo: boolean };
 
-async function request<T>(body?: Omit<Answer, 'correct'>): Promise<T> {
-  const headers: Record<string, string> = {
-    'X-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-  };
-  if (telegram?.initData) headers['X-Telegram-Init-Data'] = telegram.initData;
-  if (body) headers['Content-Type'] = 'application/json';
-  const response = await fetch('/api/learn', {
-    headers, method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), cache: 'no-store',
-  });
+async function request<T>(init: RequestInit = {}, query = ''): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('X-Time-Zone', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  if (telegram?.initData) headers.set('X-Telegram-Init-Data', telegram.initData);
+  const response = await fetch('/api/learn' + query, { ...init, headers, cache: 'no-store' });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) throw new Error(result?.error || 'Связь прервалась. Попробуйте ещё раз.');
   return result;
 }
 
+function postJson<T>(body: object) {
+  return request<T>({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
 export const getProgress = () => request<Snapshot>();
-export const saveAnswer = (answer: Omit<Answer, 'correct'>) =>
-  request<{ answer: Answer; progress: Snapshot }>(answer);
+export const saveAnswer = (answer: Omit<ChoiceAnswer, 'correct'>) =>
+  postJson<{ answer: ChoiceAnswer; progress: Snapshot }>(answer);
+
+export const checkReview = (lessonId: string, round: number, text: string) =>
+  postJson<ReviewAssessment & { progress?: Snapshot }>({ lessonId, phase: 'review', round, text });
+
+export function transcribeReview(lessonId: string, round: number, audio: Blob, signal: AbortSignal) {
+  const params = new URLSearchParams({ operation: 'transcribe', lessonId, round: String(round) });
+  return request<{ text: string }>({ method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: audio, signal }, '?' + params);
+}

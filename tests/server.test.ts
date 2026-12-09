@@ -60,6 +60,17 @@ test('PostgreSQL сохраняет первый ответ и завершае�
     await assert.rejects(db.answer(learner, review, day), AnswerError);
     await Promise.all([db.answer(learner, review, current.due), db.answer(learner, review, current.due)]);
     assert.equal((await db.progress(learner, current.due)).reviews[0].round, 2);
+    const legacy = await db.reviewState(learner, base.lessonId, 1, current.due);
+    assert.deepEqual(legacy.saved, review);
+    const next = (await db.progress(learner, current.due)).reviews[0];
+    const textReview = { lessonId: base.lessonId, round: next.round, phase: 'review', text: 'Один набор на тираж.',
+      feedback: 'Верно, форму используют много раз.', correct: true } as const;
+    const freeResults = await Promise.all([
+      db.answer(learner, textReview, next.due),
+      db.answer(learner, { ...textReview, text: 'Ошибочный вариант', feedback: 'Попробуйте ещё раз.', correct: false }, next.due),
+    ]);
+    assert.deepEqual(freeResults[0], freeResults[1]);
+    assert.deepEqual((await db.reviewState(learner, base.lessonId, next.round, next.due)).saved, freeResults[0]);
     const reopened = createStore(process.env.DATABASE_URL);
     try {
       assert.equal((await reopened.progress(learner, current.due)).lessons.printing.completed, true);

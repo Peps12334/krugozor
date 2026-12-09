@@ -4,10 +4,20 @@ import { addDays, nextReview } from './calendar.js';
 import { lessons } from '../src/lessons.js';
 
 export type Phase = 'main' | 'apply' | 'review';
-export type Answer = { lessonId: string; phase: Phase; round: number; choice: number; correct: boolean };
+export type ChoiceAnswer = { lessonId: string; phase: Phase; round: number; choice: number; correct: boolean };
+export type TextReviewAnswer = { lessonId: string; phase: 'review'; round: number; text: string; feedback: string; correct: boolean };
+export type Answer = ChoiceAnswer | TextReviewAnswer;
+type AnswerRow = { choice: number | null; correct: boolean; answer_text: string | null; feedback: string | null };
+
+function storedAnswer(lessonId: string, phase: Phase, round: number, row: AnswerRow): Answer | undefined {
+  if (row.choice !== null) return { lessonId, phase, round, choice: row.choice, correct: row.correct };
+  if (phase === 'review' && row.answer_text !== null && row.feedback !== null) {
+    return { lessonId, phase, round, text: row.answer_text, feedback: row.feedback, correct: row.correct };
+  }
+}
 export type Progress = {
   day: string;
-  lessons: Record<string, { main?: Answer; apply?: Answer; completed: boolean }>;
+  lessons: Record<string, { main?: ChoiceAnswer; apply?: ChoiceAnswer; completed: boolean }>;
   reviews: { lessonId: string; due: string; round: number }[];
 };
 
@@ -20,11 +30,25 @@ const schema = `
     lesson_id TEXT NOT NULL,
     phase TEXT NOT NULL CHECK (phase IN ('main', 'apply', 'review')),
     round INTEGER NOT NULL,
-    choice SMALLINT NOT NULL,
+    choice SMALLINT,
+    answer_text TEXT,
+    feedback TEXT,
     correct BOOLEAN NOT NULL,
     answered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, lesson_id, phase, round)
   );
+  DO $$
+  BEGIN
+    IF EXISTS (
+      SELECT 1 FROM pg_attribute
+      WHERE attrelid = 'krugozor_answers'::regclass AND attname = 'choice' AND attnotnull
+    ) THEN
+      ALTER TABLE krugozor_answers
+        ALTER COLUMN choice DROP NOT NULL,
+        ADD COLUMN IF NOT EXISTS answer_text TEXT,
+        ADD COLUMN IF NOT EXISTS feedback TEXT;
+    END IF;
+  END $$;
   CREATE TABLE IF NOT EXISTS krugozor_progress (
     user_id TEXT NOT NULL REFERENCES krugozor_learners(id),
     lesson_id TEXT NOT NULL,
@@ -94,16 +118,37 @@ export function createStore(connectionString: string) {
     return result;
   }
 
+  async function reviewState(user: string, lessonId: string, round: number, day: string) {
+    await ready();
+    const { rows: [row] } = await pool.query<AnswerRow & {
+      due: string | null; review_round: number; answered: boolean;
+    }>(`
+      SELECT p.review_due::text AS due, p.review_round, a.choice, a.correct, a.answer_text, a.feedback,
+             a.user_id IS NOT NULL AS answered
+      FROM krugozor_progress p
+      LEFT JOIN krugozor_answers a ON a.user_id = p.user_id AND a.lesson_id = p.lesson_id
+        AND a.phase = 'review' AND a.round = $3
+      WHERE p.user_id = $1 AND p.lesson_id = $2
+    `, [user, lessonId, round]);
+    const saved = row?.answered ? storedAnswer(lessonId, 'review', round, row) : undefined;
+    const available = !!row?.due && row.due <= day && row.review_round === round;
+    return { saved, available };
+  }
+
   async function write(client: PoolClient, user: string, answer: Answer, day: string): Promise<Answer> {
-    const { lessonId, phase, round, choice, correct } = answer;
+    const { lessonId, phase, round, correct } = answer;
     await client.query('INSERT INTO krugozor_learners VALUES ($1) ON CONFLICT DO NOTHING', [user]);
     await client.query('SELECT id FROM krugozor_learners WHERE id = $1 FOR UPDATE', [user]);
 
-    const existing = await client.query<{ choice: number; correct: boolean }>(
-      'SELECT choice, correct FROM krugozor_answers WHERE user_id = $1 AND lesson_id = $2 AND phase = $3 AND round = $4',
+    const existing = await client.query<AnswerRow>(
+      'SELECT choice, correct, answer_text, feedback FROM krugozor_answers WHERE user_id = $1 AND lesson_id = $2 AND phase = $3 AND round = $4',
       [user, lessonId, phase, round],
     );
-    if (existing.rows[0]) return { ...answer, ...existing.rows[0] };
+    if (existing.rows[0]) {
+      const saved = storedAnswer(lessonId, phase, round, existing.rows[0]);
+      if (!saved) throw new Error('Invalid stored answer');
+      return saved;
+    }
 
     if (phase === 'review') {
       const { rows: [review] } = await client.query<{ due: string | null; anchor: string; stage: number; round: number }>(
@@ -141,9 +186,10 @@ export function createStore(connectionString: string) {
     }
 
     await client.query(`
-      INSERT INTO krugozor_answers (user_id, lesson_id, phase, round, choice, correct)
-      VALUES ($1, $2, $3, $4, $5, $6)
-    `, [user, lessonId, phase, round, choice, correct]);
+      INSERT INTO krugozor_answers (user_id, lesson_id, phase, round, choice, correct, answer_text, feedback)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `, [user, lessonId, phase, round, 'choice' in answer ? answer.choice : null,
+      correct, 'text' in answer ? answer.text : null, 'feedback' in answer ? answer.feedback : null]);
     return answer;
   }
 
@@ -163,5 +209,5 @@ export function createStore(connectionString: string) {
     }
   }
 
-  return { progress, answer, close: () => pool.end() };
+  return { progress, answer, reviewState, close: () => pool.end() };
 }

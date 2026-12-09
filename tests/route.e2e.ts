@@ -4,15 +4,46 @@ import express from 'express';
 import { loadEnvFile } from 'node:process';
 import { createStore } from '../server/db';
 import { createLearnApp } from '../server/http';
+import { ReviewProviderError } from '../server/review-provider';
+import type { ReviewProvider } from '../server/review-provider';
 
 try { loadEnvFile(); } catch { /* CI can supply the environment directly. */ }
 
-test('урок, восстановление ответа и прогресса, повторение через 1, 3 и 7 дней', async ({ page }) => {
+test.use({
+  launchOptions: { args: process.env.REVIEW_TEST_REAL_MIC === '1' ? [] : ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
+});
+
+test('уроки, голосовое и текстовое повторение, сохранение расписания', async ({ page, context }) => {
   const database = createStore(process.env.DATABASE_URL!);
   process.env.DEMO_MODE = '1';
   let now = new Date('2026-12-07T12:00:00Z');
+  let recordings = 0;
+  let checks = 0;
+  const provider: ReviewProvider = {
+    async transcribe(audio, mime) {
+      expect(audio.byteLength).toBeGreaterThan(0);
+      expect(mime).toBe('audio/wav');
+      expect(Buffer.from(audio).toString('ascii', 0, 4)).toBe('RIFF');
+      if (++recordings === 1) throw new ReviewProviderError('Не удалось расшифровать запись.');
+      return 'Использовать станок';
+    },
+    async assess(question, criterion, answer) {
+      checks++;
+      if (answer === 'симуляция сбоя проверки') throw new ReviewProviderError('Сервис временно недоступен.');
+      if (question.includes('50 афиш')) {
+        expect(criterion).toContain('оттиск');
+        if (answer === 'Использовать станок') return { verdict: 'clarify', feedback: 'Как именно вы подготовите форму?' };
+        if (answer === 'Для каждой копии набираем буквы заново') return { verdict: 'incorrect', feedback: 'Форму готовят один раз на тираж.' };
+        expect(answer).toBe('Собираем буквы один раз, потом печатаем весь тираж');
+        return { verdict: 'correct', feedback: 'Да, один набор годится для всего тиража.' };
+      }
+      expect(criterion).toContain('стандарту времени');
+      expect(answer).toBe('Оба вокзала ведут записи по одному времени');
+      return { verdict: 'correct', feedback: 'Общее время позволяет сравнивать записи.' };
+    },
+  };
   const app = express();
-  app.use('/api/learn', createLearnApp({ store: database, now: () => now }));
+  app.use('/api/learn', createLearnApp({ store: database, now: () => now, reviewProvider: provider }));
   app.use(express.static('dist'));
   const server = app.listen(0, '127.0.0.1');
   try {
@@ -20,7 +51,21 @@ test('урок, восстановление ответа и прогресса,
     const { port } = server.address() as AddressInfo;
 
     await page.route('https://telegram.org/**', route => route.abort());
-    await page.goto(`http://127.0.0.1:${port}`);
+    await page.addInitScript(() => {
+      const NativeRecorder = MediaRecorder;
+      window.MediaRecorder = class extends NativeRecorder {
+        constructor(...args: ConstructorParameters<typeof NativeRecorder>) {
+          super(...args);
+          delete document.documentElement.dataset.recordedChunk;
+          this.addEventListener('dataavailable', event => {
+            if (event.data.size) document.documentElement.dataset.recordedChunk = 'yes';
+          });
+        }
+      };
+    });
+    const origin = `http://127.0.0.1:${port}`;
+    await context.grantPermissions(['microphone'], { origin });
+    await page.goto(origin);
     await expect(page.getByRole('heading', { name: 'Сегодня.' })).toBeVisible();
     await expect(page.locator('.hero-art img')).toHaveJSProperty('complete', true);
     expect(await page.locator('.hero-art img').evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
@@ -84,14 +129,58 @@ test('урок, восстановление ответа и прогресса,
 
     await page.getByRole('button', { name: 'Повторить' }).click();
     await expect(page.getByRole('heading', { name: /50 афиш/ })).toBeVisible();
-    await page.getByRole('button', { name: /сделать 50 оттисков/ }).click();
+    await expect(page.locator('.answer')).toHaveCount(0);
+    async function record(label = 'Ответить голосом') {
+      await page.getByRole('button', { name: label }).click();
+      await expect(page.getByRole('status')).toContainText('Идёт запись');
+      await expect(page.locator('html')).toHaveAttribute('data-recorded-chunk', 'yes');
+      await page.getByRole('button', { name: 'Остановить' }).click();
+    }
+    await record();
+    await expect(page.getByRole('alert')).toContainText('Можно написать ответ здесь.');
+    await expect(page.getByRole('textbox', { name: 'Ваш ответ' })).toBeVisible();
+    await record();
+    const editor = page.getByRole('textbox', { name: 'Ваш ответ' });
+    await expect(editor).toHaveValue('Использовать станок');
+    await record('Записать заново');
+    await expect(editor).toHaveValue('Использовать станок');
+    await page.getByRole('button', { name: 'Проверить' }).click();
+    await expect(page.getByRole('status')).toContainText('Нужно уточнить');
+    await expect(page.getByText('Разбор и источник')).toHaveCount(0);
+    const due = async () => (await (await page.request.get(origin + '/api/learn', { headers: { 'X-Time-Zone': 'Europe/Moscow' } })).json()).reviews;
+    expect(await due()).toContainEqual({ lessonId: 'printing', due: '2026-12-10', round: 1 });
+    await editor.fill('симуляция сбоя проверки');
+    await page.getByRole('button', { name: 'Проверить' }).click();
+    await expect(page.getByRole('alert')).toContainText('временно недоступен');
+    expect(await due()).toContainEqual({ lessonId: 'printing', due: '2026-12-10', round: 1 });
+    await editor.fill('Собираем буквы один раз, потом печатаем весь тираж');
+    await page.getByRole('button', { name: 'Проверить' }).click();
+    await expect(page.getByRole('heading', { name: 'Верно!' })).toBeVisible();
+    await page.getByText('Разбор и источник', { exact: true }).click();
+    await expect(page.getByRole('link', { name: 'Источник' })).toBeVisible();
     await page.getByRole('button', { name: 'Готово' }).click();
     await expect(page.getByText('Вернёмся к этой идее 14 декабря.')).toBeVisible();
+    const replay = await page.request.post(origin + '/api/learn', { data: {
+      phase: 'review', lessonId: 'printing', round: 1, text: 'Другой ответ при повторной отправке',
+    } });
+    expect((await replay.json()).verdict).toBe('correct');
+    expect(checks).toBe(3);
+    expect(recordings).toBe(3);
 
     now = new Date('2026-12-11T12:00:00Z');
     await page.reload();
     await page.getByRole('button', { name: 'Повторить' }).click();
     await expect(page.getByRole('heading', { name: /два вокзала/i })).toBeVisible();
+    await page.evaluate(() => {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        configurable: true, value: () => Promise.reject(new DOMException('Denied in test', 'NotAllowedError')),
+      });
+    });
+    await page.getByRole('button', { name: 'Ответить голосом' }).click();
+    await expect(page.getByRole('alert')).toContainText('Доступ к микрофону не предоставлен');
+    await editor.fill('Оба вокзала ведут записи по одному времени');
+    await page.getByRole('button', { name: 'Проверить' }).click();
+    await expect(page.getByRole('heading', { name: 'Верно!' })).toBeVisible();
 
     now = new Date('2026-12-14T12:00:00Z');
     await page.reload();
@@ -99,9 +188,15 @@ test('урок, восстановление ответа и прогресса,
     await page.getByRole('button', { name: 'Прогресс' }).click();
     const printing = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Повторить' }) }).filter({ hasText: 'Печатный станок' });
     await printing.getByRole('button', { name: 'Повторить' }).click();
-    await page.getByRole('button', { name: /сделать 50 оттисков/ }).click();
+    await page.getByRole('button', { name: 'Написать ответ' }).click();
+    await editor.fill('Для каждой копии набираем буквы заново');
+    await page.getByRole('button', { name: 'Проверить' }).click();
+    await expect(page.getByRole('heading', { name: 'Есть ошибка' })).toBeVisible();
     await page.getByRole('button', { name: 'Готово' }).click();
-    await expect(page.getByText('Все повторения этой идеи пройдены.')).toBeVisible();
+    await expect(page.getByText('Вернёмся к этой идее 15 декабря.')).toBeVisible();
+    await page.reload();
+    await page.getByRole('button', { name: 'Прогресс' }).click();
+    await expect(page.getByText('15 декабря')).toBeVisible();
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await database.close();

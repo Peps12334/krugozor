@@ -244,3 +244,20 @@ svg { flex-shrink: 0; vertical-align: middle; }
   .hero h2 { font-size: clamp(23px, 6.7vw, 28px); }
   .hero .button { margin-top: 10px; }
 }
+
+.review-reply { margin-top: 21px; }
+.review-hint { color: var(--muted); font-size: 13px; margin-block: 9px 0; }
+.review-editor { display: grid; gap: 9px; margin-top: 16px; }
+.review-editor label { font-weight: 800; }
+.review-editor textarea {
+  width: 100%; padding: 11px 12px; border: 1px solid var(--control-line);
+  border-radius: 8px; background: var(--surface); color: var(--ink);
+  font: inherit; font-size: max(16px, 1em); resize: vertical;
+}
+.review-editor textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.review-editor .button { justify-self: start; }
+.review-reply .button:disabled { opacity: .62; }
+.review-clarification { padding: 10px 12px; background: var(--soft); border-radius: 6px; }
+.review-clarification p { margin-top: 4px; }
+.review-explanation summary { width: fit-content; padding: 5px 0; color: var(--accent); cursor: pointer; font-weight: 750; }
+.review-explanation summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

@@ -5,8 +5,10 @@ import {
 } from 'lucide-react';
 import { lessons, routeTitle } from './lessons';
 import type { Lesson } from './lessons';
-import type { Answer, Phase, Progress } from '../server/db';
-import { getProgress, saveAnswer, telegram } from './service';
+import type { ChoiceAnswer, Phase, Progress } from '../server/db';
+import { ReviewReply } from './ReviewReply';
+import type { ReviewAssessment } from './review-contract';
+import { checkReview, getProgress, saveAnswer, telegram } from './service';
 import type { Snapshot } from './service';
 
 const tabs = [
@@ -15,7 +17,7 @@ const tabs = [
   { id: 'progress', label: 'Прогресс', icon: BarChart3 },
 ] as const;
 type Tab = typeof tabs[number]['id'];
-type Activity = { lesson: Lesson; phase: Phase; round: number; answer?: Answer; result?: boolean };
+type Activity = { lesson: Lesson; phase: Phase; round: number; answer?: ChoiceAnswer; assessment?: ReviewAssessment; result?: boolean };
 
 const formatDay = (day: string) => new Intl.DateTimeFormat('ru', {
   day: 'numeric', month: 'long', timeZone: 'UTC',
@@ -41,6 +43,15 @@ function ReviewCard({ due, onStart }: { due: number; onStart: () => void }) {
     <div><h2>Пора повторить</h2><p>{questionCount(due)} на сегодня</p></div>
     <button className="button secondary" onClick={onStart}>Повторить <ArrowRight size={17} aria-hidden /></button>
   </section>;
+}
+
+function QuestionSource({ url }: { url: string }) {
+  return <a href={url} target="_blank" rel="noreferrer" onClick={event => {
+    if (telegram?.initData && telegram.openLink) {
+      event.preventDefault();
+      telegram.openLink(url);
+    }
+  }}>Источник <ArrowUpRight size={15} aria-hidden /></a>;
 }
 
 export function App() {
@@ -85,8 +96,8 @@ export function App() {
   }, [tab, activity?.lesson.id, activity?.phase, activity?.result]);
 
   useEffect(() => {
-    if (activity?.answer && !activity.result) feedbackRef.current?.focus();
-  }, [activity?.answer, activity?.result]);
+    if ((activity?.answer || activity?.assessment?.verdict === 'correct' || activity?.assessment?.verdict === 'incorrect') && !activity.result) feedbackRef.current?.focus();
+  }, [activity?.answer, activity?.assessment, activity?.result]);
 
   const completed = lessons.filter(lesson => progress?.lessons[lesson.id]?.completed);
   const next = lessons.find(lesson => !progress?.lessons[lesson.id]?.completed);
@@ -115,7 +126,7 @@ export function App() {
   }
 
   async function submit(choice: number) {
-    if (!activity || activity.answer || pending) return;
+    if (!activity || activity.phase === 'review' || activity.answer || pending) return;
     revision.current++;
     setPending(true);
     setError('');
@@ -131,9 +142,27 @@ export function App() {
     }
   }
 
+  async function submitReview(text: string) {
+    if (!activity || activity.phase !== 'review' || pending) return;
+    revision.current++;
+    setPending(true);
+    setError('');
+    try {
+      const { progress: updated, ...assessment } = await checkReview(activity.lesson.id, activity.round, text);
+      revision.current++;
+      setActivity({ ...activity, assessment });
+      if (updated) setProgress(updated);
+    } catch (problem) {
+      setError(errorMessage(problem));
+    } finally {
+      setPending(false);
+    }
+  }
+
   const question = activity?.lesson[activity.phase];
   const savedReview = progress?.reviews.find(review => review.lessonId === activity?.lesson.id);
   const isReview = activity?.phase === 'review';
+  const reviewDone = isReview && activity.assessment && activity.assessment.verdict !== 'clarify';
 
   return <>
     <header className="masthead">
@@ -156,7 +185,7 @@ export function App() {
         {activity.result ? <section className="result panel">
           <span className="result-mark">{isReview ? <RotateCcw aria-hidden /> : <Check aria-hidden />}</span>
           <div className="eyebrow">{isReview ? 'Повторение' : 'Итог урока'}</div>
-          <h1 ref={titleRef} tabIndex={-1}>{isReview ? 'Идею освежили' : 'Урок завершён'}</h1>
+          <h1 ref={titleRef} tabIndex={-1}>{isReview ? activity.assessment?.verdict === 'correct' ? 'Идею освежили' : 'Эту идею ещё повторим' : 'Урок завершён'}</h1>
           <p className="takeaway">{activity.lesson.takeaway}</p>
           {!isReview && <div className="result-progress"><p>Пройдено <strong>{completed.length} из {lessons.length}</strong></p><RouteMeter count={completed.length} /></div>}
           <p className="schedule"><Clock3 size={18} aria-hidden /> {savedReview ? `Вернёмся к этой идее ${formatDay(savedReview.due)}.` : 'Все повторения этой идеи пройдены.'}</p>
@@ -171,7 +200,18 @@ export function App() {
           </div>
           {!isReview && <div className="question-line" aria-hidden><span /><span className={activity.phase === 'apply' ? 'filled' : ''} /></div>}
           <h1 ref={titleRef} tabIndex={-1}>{question.prompt}</h1>
-          <div className="answers" aria-label="Варианты ответа">
+          {isReview ? reviewDone ? <section className="feedback" aria-label="Оценка ответа">
+            <h2 tabIndex={-1} ref={feedbackRef}>{activity.assessment?.verdict === 'correct' ? 'Верно!' : 'Есть ошибка'}</h2>
+            <p>{activity.assessment?.feedback}</p>
+            <details className="review-explanation">
+              <summary>Разбор и источник</summary>
+              <p>{question.explanation}</p>
+              <QuestionSource url={question.source ?? activity.lesson.source} />
+            </details>
+            <button className="button primary" onClick={() => setActivity({ ...activity, result: true })}>Готово <ArrowRight size={18} aria-hidden /></button>
+          </section> : <ReviewReply key={`${activity.lesson.id}:${activity.round}`} lessonId={activity.lesson.id} round={activity.round}
+            pending={pending} clarification={activity.assessment} onCheck={submitReview} />
+          : <div className="answers" aria-label="Варианты ответа">
             {question.options.map((option, index) => {
               const chosen = activity.answer?.choice === index;
               const right = !!activity.answer && question.correct === index;
@@ -183,22 +223,17 @@ export function App() {
                 {wrong && <X size={20} aria-label="Вы выбрали этот вариант" />}
               </button>;
             })}
-          </div>
-          {pending && <p className="muted" role="status">Сохраняем ответ…</p>}
+          </div>}
+          {pending && <p className="muted" role="status">{isReview ? 'Проверяем ответ…' : 'Сохраняем ответ…'}</p>}
           {error && <p className="error" role="alert">{error}</p>}
           {activity.answer && <section className="feedback" aria-label="Объяснение">
             <h2 tabIndex={-1} ref={feedbackRef}>{activity.answer.correct ? 'Верно!' : 'Вот как это работает'}</h2>
             <p>{question.explanation}</p>
-            <a href={question.source ?? activity.lesson.source} target="_blank" rel="noreferrer" onClick={event => {
-              if (telegram?.initData && telegram.openLink) {
-                event.preventDefault();
-                telegram.openLink(question.source ?? activity.lesson.source);
-              }
-            }}>Источник <ArrowUpRight size={15} aria-hidden /></a>
+            <QuestionSource url={question.source ?? activity.lesson.source} />
             <button className="button primary" onClick={() => setActivity(activity.phase === 'main'
               ? { ...activity, phase: 'apply', answer: undefined }
               : { ...activity, result: true })}>
-              {activity.phase === 'main' ? 'Следующий вопрос' : isReview ? 'Готово' : 'К итогам'} <ArrowRight size={18} aria-hidden />
+              {activity.phase === 'main' ? 'Следующий вопрос' : 'К итогам'} <ArrowRight size={18} aria-hidden />
             </button>
           </section>}
         </section>}
@@ -263,8 +298,8 @@ export function App() {
           <details className="data-note">
             <summary>Как хранятся данные</summary>
             {progress.demo
-              ? <p>В локальном демо вместо идентификатора Telegram используется случайный идентификатор браузера в cookie. Ответы и расписание повторений сохраняются в PostgreSQL отдельно от прогресса Telegram.</p>
-              : <p>Кругозор использует ваш идентификатор Telegram, чтобы узнавать вас при новом открытии. Ответы, пройденные уроки и даты повторений сохраняются в базе Neon PostgreSQL. Приложение размещено на Vercel.</p>}
+              ? <p>В локальном демо вместо идентификатора Telegram используется случайный идентификатор браузера в cookie. Ответы и расписание повторений сохраняются в PostgreSQL отдельно от прогресса Telegram. Whisper на Cloudflare расшифровывает аудио, а DeepSeek через BazaarLink проверяет подтверждённый текст.</p>
+              : <p>Кругозор использует ваш идентификатор Telegram, чтобы узнавать вас при новом открытии. Ответы, пройденные уроки и даты повторений сохраняются в базе Neon PostgreSQL. Приложение размещено на Vercel. Whisper на Cloudflare расшифровывает аудио, а DeepSeek через BazaarLink проверяет подтверждённый текст. Кругозор сохраняет текст проверенного ответа и результат. Аудио в базе не хранится.</p>}
           </details>
         </>}
       </>}
