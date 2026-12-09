@@ -6,6 +6,7 @@ import { createStore } from '../server/db';
 import { createLearnApp } from '../server/http';
 import { ReviewProviderError } from '../server/review-provider';
 import type { ReviewProvider } from '../server/review-provider';
+import { lessons } from '../src/lessons';
 
 try { loadEnvFile(); } catch { /* CI can supply the environment directly. */ }
 
@@ -13,7 +14,7 @@ test.use({
   launchOptions: { args: process.env.REVIEW_TEST_REAL_MIC === '1' ? [] : ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
 });
 
-test('уроки, голосовое и текстовое повторение, сохранение расписания', async ({ page, context }) => {
+test('голос и текст во всех уроках и повторениях, сохранение расписания', async ({ page, context }) => {
   const database = createStore(process.env.DATABASE_URL!);
   process.env.DEMO_MODE = '1';
   let now = new Date('2026-12-07T12:00:00Z');
@@ -24,10 +25,20 @@ test('уроки, голосовое и текстовое повторение,
       expect(audio.byteLength).toBeGreaterThan(0);
       expect(mime).toBe('audio/wav');
       expect(Buffer.from(audio).toString('ascii', 0, 4)).toBe('RIFF');
-      if (++recordings === 1) throw new ReviewProviderError('Не удалось расшифровать запись.');
+      if (++recordings === 1) return 'Набор делали только раз';
+      if (recordings === 2) throw new ReviewProviderError('Не удалось расшифровать запись.');
       return 'Использовать станок';
     },
     async assess(question, criterion, answer) {
+      const lessonQuestion = lessons.flatMap(lesson => [lesson.main, lesson.apply]).find(item => item.prompt === question);
+      if (lessonQuestion) {
+        expect(criterion).toBe(lessonQuestion.criterion);
+        if (answer === 'Напечатали книги') return { verdict: 'clarify', feedback: 'Кто смог прочитать эти книги?' };
+        expect(answer).toBe(question === lessons[0].main.prompt
+          ? 'Форму набирали только раз, затем печатали все экземпляры'
+          : lessonQuestion.options[lessonQuestion.correct]);
+        return { verdict: 'correct', feedback: 'Ключевая мысль передана верно.' };
+      }
       checks++;
       if (answer === 'симуляция сбоя проверки') throw new ReviewProviderError('Сервис временно недоступен.');
       if (question.includes('50 афиш')) {
@@ -86,15 +97,43 @@ test('уроки, голосовое и текстовое повторение,
     await page.keyboard.press('Enter');
     await page.setViewportSize(standardViewport);
     await page.evaluate(() => document.documentElement.style.removeProperty('--tg-content-safe-area-inset-bottom'));
-    await page.getByRole('button', { name: /каждую страницу набирают один раз/i }).click();
+    const voice = page.getByRole('button', { name: 'Ответить голосом' });
+    const written = page.getByRole('button', { name: 'Написать ответ' });
+    const editor = page.getByRole('textbox', { name: 'Ваш ответ' });
+    const check = page.getByRole('button', { name: 'Проверить' });
+    async function record(label = 'Ответить голосом') {
+      const transcript = page.waitForRequest(request => request.url().includes('operation=transcribe'));
+      await page.getByRole('button', { name: label }).click();
+      await expect(page.getByRole('status')).toContainText('Идёт запись');
+      await expect(page.locator('html')).toHaveAttribute('data-recorded-chunk', 'yes');
+      await page.getByRole('button', { name: 'Остановить' }).click();
+      return new URL((await transcript).url()).searchParams;
+    }
+    await expect(written).toBeVisible();
+    const recording = await record();
+    expect(recording.get('phase')).toBe('main');
+    expect(recording.get('round')).toBe('0');
+    await expect(editor).toHaveValue('Набор делали только раз');
+    await editor.fill('Форму набирали только раз, затем печатали все экземпляры');
+    await check.click();
     await expect(page.getByRole('heading', { name: 'Верно!' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Источник' })).toHaveAttribute('href', /^https:/);
     await page.getByRole('button', { name: 'Следующий вопрос' }).click();
 
     await page.reload();
+    await page.getByRole('button', { name: 'Темы' }).click();
     await page.getByRole('button', { name: 'Продолжить' }).click();
     await expect(page.getByText('Вопрос 2 из 2')).toBeVisible();
-    await page.getByRole('button', { name: /один и тот же текст/i }).click();
+    await expect(voice).toBeVisible();
+    await written.click();
+    await editor.fill('Напечатали книги');
+    await check.click();
+    await expect(page.getByRole('status')).toContainText('Нужно уточнить');
+    const snapshot = await (await page.request.get(origin + '/api/learn')).json();
+    expect(snapshot.lessons.printing.apply).toBeUndefined();
+    expect(snapshot.reviews).toHaveLength(0);
+    await editor.fill(lessons[0].apply.options[lessons[0].apply.correct]);
+    await check.click();
     await page.getByRole('button', { name: 'К итогам' }).click();
     await expect(page.getByRole('heading', { name: 'Урок завершён' })).toBeVisible();
     await expect(page.getByText('Вернёмся к этой идее 10 декабря.')).toBeVisible();
@@ -119,9 +158,17 @@ test('уроки, голосовое и текстовое повторение,
     await expect(page.getByRole('button', { name: 'Начать', exact: true })).toBeEnabled();
 
     await page.getByRole('button', { name: 'Начать', exact: true }).click();
+    await expect(voice).toBeVisible();
+    await expect(written).toBeVisible();
+    await page.getByText('Выбрать вариант ответа', { exact: true }).click();
     await page.getByRole('button', { name: /совпадать с местным полуднем/ }).click();
     await expect(page.getByRole('heading', { name: 'Вот как это работает' })).toBeVisible();
-    await page.getByRole('button', { name: 'Следующий вопрос' }).click();
+    await page.reload();
+    await page.getByRole('button', { name: 'Продолжить' }).click();
+    await expect(page.getByText('Вопрос 2 из 2')).toBeVisible();
+    await expect(voice).toBeVisible();
+    await expect(written).toBeVisible();
+    await page.getByText('Выбрать вариант ответа', { exact: true }).click();
     await page.getByRole('button', { name: /по одной шкале/ }).click();
     await page.getByRole('button', { name: 'К итогам' }).click();
     await expect(page.getByText('Вернёмся к этой идее 11 декабря.')).toBeVisible();
@@ -130,17 +177,10 @@ test('уроки, голосовое и текстовое повторение,
     await page.getByRole('button', { name: 'Повторить' }).click();
     await expect(page.getByRole('heading', { name: /50 афиш/ })).toBeVisible();
     await expect(page.locator('.answer')).toHaveCount(0);
-    async function record(label = 'Ответить голосом') {
-      await page.getByRole('button', { name: label }).click();
-      await expect(page.getByRole('status')).toContainText('Идёт запись');
-      await expect(page.locator('html')).toHaveAttribute('data-recorded-chunk', 'yes');
-      await page.getByRole('button', { name: 'Остановить' }).click();
-    }
-    await record();
+    expect((await record()).get('phase')).toBe('review');
     await expect(page.getByRole('alert')).toContainText('Можно написать ответ здесь.');
     await expect(page.getByRole('textbox', { name: 'Ваш ответ' })).toBeVisible();
     await record();
-    const editor = page.getByRole('textbox', { name: 'Ваш ответ' });
     await expect(editor).toHaveValue('Использовать станок');
     await record('Записать заново');
     await expect(editor).toHaveValue('Использовать станок');
@@ -165,7 +205,7 @@ test('уроки, голосовое и текстовое повторение,
     } });
     expect((await replay.json()).verdict).toBe('correct');
     expect(checks).toBe(3);
-    expect(recordings).toBe(3);
+    expect(recordings).toBe(4);
 
     now = new Date('2026-12-11T12:00:00Z');
     await page.reload();
@@ -197,6 +237,22 @@ test('уроки, голосовое и текстовое повторение,
     await page.reload();
     await page.getByRole('button', { name: 'Прогресс' }).click();
     await expect(page.getByText('15 декабря')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Темы' }).click();
+    for (const lesson of lessons.slice(2)) {
+      await page.getByRole('listitem').filter({ hasText: lesson.title }).getByRole('button', { name: 'Начать' }).click();
+      for (const [question, next] of [[lesson.main, 'Следующий вопрос'], [lesson.apply, 'К итогам']] as const) {
+        await expect(page.getByRole('heading', { name: question.prompt, exact: true })).toBeVisible();
+        await expect(voice).toBeVisible();
+        await written.click();
+        await editor.fill(question.options[question.correct]);
+        await check.click();
+        await page.getByRole('button', { name: next }).click();
+      }
+      await expect(page.getByRole('heading', { name: 'Урок завершён' })).toBeVisible();
+      await page.getByRole('button', { name: 'Назад' }).click();
+    }
+    await expect(page.getByText('Пройден', { exact: true })).toHaveCount(8);
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await database.close();

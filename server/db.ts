@@ -5,19 +5,19 @@ import { lessons } from '../src/lessons.js';
 
 export type Phase = 'main' | 'apply' | 'review';
 export type ChoiceAnswer = { lessonId: string; phase: Phase; round: number; choice: number; correct: boolean };
-export type TextReviewAnswer = { lessonId: string; phase: 'review'; round: number; text: string; feedback: string; correct: boolean };
-export type Answer = ChoiceAnswer | TextReviewAnswer;
+export type TextAnswer = { lessonId: string; phase: Phase; round: number; text: string; feedback: string; correct: boolean };
+export type Answer = ChoiceAnswer | TextAnswer;
 type AnswerRow = { choice: number | null; correct: boolean; answer_text: string | null; feedback: string | null };
 
 function storedAnswer(lessonId: string, phase: Phase, round: number, row: AnswerRow): Answer | undefined {
   if (row.choice !== null) return { lessonId, phase, round, choice: row.choice, correct: row.correct };
-  if (phase === 'review' && row.answer_text !== null && row.feedback !== null) {
+  if (row.answer_text !== null && row.feedback !== null) {
     return { lessonId, phase, round, text: row.answer_text, feedback: row.feedback, correct: row.correct };
   }
 }
 export type Progress = {
   day: string;
-  lessons: Record<string, { main?: ChoiceAnswer; apply?: ChoiceAnswer; completed: boolean }>;
+  lessons: Record<string, { main?: Answer; apply?: Answer; completed: boolean }>;
   reviews: { lessonId: string; due: string; round: number }[];
 };
 
@@ -91,15 +91,15 @@ export function createStore(connectionString: string) {
 
   async function progress(user: string, day: string): Promise<Progress> {
     await ready();
-    const { rows } = await pool.query<{
-      lesson_id: string; phase: Phase | null; round: number; choice: number; correct: boolean;
+    const { rows } = await pool.query<AnswerRow & {
+      lesson_id: string; phase: Phase | null; round: number;
       completed: boolean; due: string | null; review_round: number;
     }>(`
-      SELECT a.lesson_id, a.phase, a.round, a.choice, a.correct,
+      SELECT a.lesson_id, a.phase, a.round, a.choice, a.correct, a.answer_text, a.feedback,
              false AS completed, NULL AS due, 0 AS review_round
         FROM krugozor_answers a WHERE a.user_id = $1 AND a.phase IN ('main', 'apply')
       UNION ALL
-      SELECT p.lesson_id, NULL, 0, 0, false, true, p.review_due::text, p.review_round
+      SELECT p.lesson_id, NULL, 0, NULL, false, NULL, NULL, true, p.review_due::text, p.review_round
         FROM krugozor_progress p WHERE p.user_id = $1
     `, [user]);
 
@@ -109,7 +109,7 @@ export function createStore(connectionString: string) {
       if (!known.has(row.lesson_id)) continue;
       const item = result.lessons[row.lesson_id] ??= { completed: false };
       if (row.phase === 'main' || row.phase === 'apply') {
-        item[row.phase] = { lessonId: row.lesson_id, phase: row.phase, round: row.round, choice: row.choice, correct: row.correct };
+        item[row.phase] = storedAnswer(row.lesson_id, row.phase, row.round, row);
       }
       if (row.completed) item.completed = true;
       if (row.due) result.reviews.push({ lessonId: row.lesson_id, due: row.due, round: row.review_round });
@@ -133,6 +133,17 @@ export function createStore(connectionString: string) {
     const saved = row?.answered ? storedAnswer(lessonId, 'review', round, row) : undefined;
     const available = !!row?.due && row.due <= day && row.review_round === round;
     return { saved, available };
+  }
+
+  async function questionState(user: string, lessonId: string, phase: Phase, round: number, day: string) {
+    if (phase === 'review') return reviewState(user, lessonId, round, day);
+    const snapshot = await progress(user, day);
+    const current = snapshot.lessons[lessonId];
+    const next = lessons.find(lesson => !snapshot.lessons[lesson.id]?.completed);
+    return {
+      saved: current?.[phase],
+      available: next?.id === lessonId && (phase === 'main' || !!current?.main),
+    };
   }
 
   async function write(client: PoolClient, user: string, answer: Answer, day: string): Promise<Answer> {
@@ -209,5 +220,5 @@ export function createStore(connectionString: string) {
     }
   }
 
-  return { progress, answer, reviewState, close: () => pool.end() };
+  return { progress, answer, reviewState, questionState, close: () => pool.end() };
 }

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Mic, Square } from 'lucide-react';
+import type { Phase } from '../server/db';
 import { audioType, maxAudioBytes, maxRecordingSeconds, maxReviewText, reviewAudioFormats } from './review-contract';
 import type { ReviewAssessment } from './review-contract';
-import { transcribeReview } from './service';
+import { transcribeAnswer } from './service';
 import { encodeReviewWav } from './recording-wav';
 
 type Stage = 'idle' | 'requesting' | 'recording' | 'transcribing';
@@ -27,8 +28,9 @@ function release(capture: Capture) {
   capture.stream?.getTracks().forEach(track => track.stop());
 }
 
-export function ReviewReply({ lessonId, round, pending, clarification, onCheck }: {
+export function QuestionReply({ lessonId, phase, round, pending, clarification, onCheck }: {
   lessonId: string;
+  phase: Phase;
   round: number;
   pending: boolean;
   clarification?: ReviewAssessment;
@@ -115,7 +117,7 @@ export function ReviewReply({ lessonId, round, pending, clarification, onCheck }
         try {
           const wave = await encodeReviewWav(new Blob(chunks, { type: mime }));
           if (active.current !== capture) return;
-          const result = await transcribeReview(lessonId, round, wave, capture.controller.signal);
+          const result = await transcribeAnswer(lessonId, phase, round, wave, capture.controller.signal);
           if (active.current !== capture) return;
           active.current = null;
           setText(result.text);

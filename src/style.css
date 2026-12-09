@@ -259,5 +259,7 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .review-reply .button:disabled { opacity: .62; }
 .review-clarification { padding: 10px 12px; background: var(--soft); border-radius: 6px; }
 .review-clarification p { margin-top: 4px; }
-.review-explanation summary { width: fit-content; padding: 5px 0; color: var(--accent); cursor: pointer; font-weight: 750; }
-.review-explanation summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.choice-fallback { margin-top: 16px; }
+.choice-fallback .answers { margin-top: 8px; }
+.review-explanation summary, .choice-fallback summary { width: fit-content; padding: 5px 0; color: var(--accent); cursor: pointer; font-weight: 750; }
+.review-explanation summary:focus-visible, .choice-fallback summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

@@ -50,10 +50,15 @@ test('PostgreSQL сохраняет первый ответ и завершае�
       db.answer(learner, { ...base, phase: 'main', choice: 0, correct: false }, day),
     ]);
     assert.deepEqual(results[0], results[1]);
-    const apply = { ...base, phase: 'apply', choice: 2, correct: true } as const;
-    await Promise.all([db.answer(learner, apply, day), db.answer(learner, apply, day)]);
+    const apply = { ...base, phase: 'apply', text: 'Текст разослали в другие города', feedback: 'Верно.', correct: true } as const;
+    const applyResults = await Promise.all([
+      db.answer(learner, apply, day),
+      db.answer(learner, { ...base, phase: 'apply', choice: 2, correct: true }, day),
+    ]);
+    assert.deepEqual(applyResults[0], applyResults[1]);
     const progress = await db.progress(learner, day);
     assert.equal(progress.lessons.printing.completed, true);
+    assert.deepEqual(progress.lessons.printing.apply, applyResults[0]);
     assert.equal(progress.reviews.length, 1);
     const current = progress.reviews[0];
     const review = { ...base, round: current.round, phase: 'review', choice: 0, correct: true } as const;

@@ -50,7 +50,7 @@ test('Cloudflare Whisper получает аудио, а DeepSeek — тольк
   });
 
   assert.equal(lessons.length, 8);
-  assert.ok(lessons.every(lesson => lesson.review.criterion.length > 10));
+  assert.ok(lessons.every(lesson => [lesson.main, lesson.apply, lesson.review].every(question => question.criterion.length > 10)));
   const text = await provider.transcribe(new Uint8Array([0, 0, 0, 1]), 'audio/wav');
   assert.equal(text, 'Использовать станок');
   const { prompt, criterion } = lessons[0].review;

@@ -1,4 +1,4 @@
-import type { ChoiceAnswer, Progress } from '../server/db';
+import type { Answer, ChoiceAnswer, Phase, Progress } from '../server/db';
 import type { ReviewAssessment } from './review-contract';
 
 type Telegram = {
@@ -48,12 +48,12 @@ function postJson<T>(body: object) {
 
 export const getProgress = () => request<Snapshot>();
 export const saveAnswer = (answer: Omit<ChoiceAnswer, 'correct'>) =>
-  postJson<{ answer: ChoiceAnswer; progress: Snapshot }>(answer);
+  postJson<{ answer: Answer; progress: Snapshot }>(answer);
 
-export const checkReview = (lessonId: string, round: number, text: string) =>
-  postJson<ReviewAssessment & { progress?: Snapshot }>({ lessonId, phase: 'review', round, text });
+export const checkAnswer = (lessonId: string, phase: Phase, round: number, text: string) =>
+  postJson<ReviewAssessment & { progress?: Snapshot }>({ lessonId, phase, round, text });
 
-export function transcribeReview(lessonId: string, round: number, audio: Blob, signal: AbortSignal) {
-  const params = new URLSearchParams({ operation: 'transcribe', lessonId, round: String(round) });
+export function transcribeAnswer(lessonId: string, phase: Phase, round: number, audio: Blob, signal: AbortSignal) {
+  const params = new URLSearchParams({ operation: 'transcribe', lessonId, phase, round: String(round) });
   return request<{ text: string }>({ method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: audio, signal }, '?' + params);
 }

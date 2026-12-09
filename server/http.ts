@@ -6,7 +6,7 @@ import { audioType, maxAudioBytes, maxRecordingSeconds, maxReviewText, wavSample
 import { createReviewProvider, ReviewProviderError } from './review-provider.js';
 import type { ReviewProvider } from './review-provider.js';
 import { AnswerError, createStore } from './db.js';
-import type { Phase } from './db.js';
+import type { Answer, Phase } from './db.js';
 import { localDay } from './calendar.js';
 import { botRequest, sameSecret, validateInitData } from './telegram.js';
 
@@ -80,70 +80,77 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
         return;
       }
       const progress = async () => ({ ...(await database.progress(user, day)), demo: user.startsWith('demo:') });
-      const { lessonId, phase, round, choice, text } = req.body ?? {};
       const transcribing = req.query.operation === 'transcribe';
-      if (transcribing || phase === 'review') {
-        const reviewLesson = lessons.find(item => item.id === (transcribing ? req.query.lessonId : lessonId));
-        const rawRound = req.query.round;
-        const reviewRound = transcribing && typeof rawRound === 'string' && /^\d+$/.test(rawRound) ? Number(rawRound) : round;
-        if (!reviewLesson || !Number.isInteger(reviewRound) || reviewRound < 1 || reviewRound > 2_147_483_646) {
-          res.status(400).json({ error: 'Обновите список повторений и выберите вопрос.' });
-          return;
-        }
+      const { lessonId, phase: bodyPhase, round: bodyRound, choice, text } = req.body ?? {};
+      const lesson = lessons.find(item => item.id === (transcribing ? req.query.lessonId : lessonId));
+      const phase: unknown = transcribing ? (req.query.phase ?? 'review') : bodyPhase;
+      const rawRound = req.query.round;
+      const round = transcribing
+        ? typeof rawRound === 'string' && /^\d+$/.test(rawRound) ? Number(rawRound) : undefined
+        : bodyRound;
+      if (!lesson || (phase !== 'main' && phase !== 'apply' && phase !== 'review') ||
+          (phase === 'review' ? !Number.isInteger(round) || round < 1 || round > 2_147_483_646 : round !== 0)) {
+        res.status(400).json({ error: 'Обновите страницу и откройте нужный вопрос.' });
+        return;
+      }
+      const question = lesson[phase];
+      const answerPhase: Phase = phase;
 
-        const mime = audioType(req.get('content-type') ?? '');
-        const reviewText = typeof text === 'string' ? text.trim() : '';
-        if (transcribing ? mime !== 'audio/wav' || !isReviewWav(req.body)
-                         : !reviewText || reviewText.length > maxReviewText) {
-          res.status(400).json({ error: transcribing ? 'Не удалось прочитать запись. Напишите ответ или запишите его заново.'
-            : `Напишите ответ длиной до ${maxReviewText} знаков.` });
+      if (!transcribing && phase !== 'review' && choice !== undefined && text === undefined) {
+        if (!Number.isInteger(choice) || choice < 0 || choice >= question.options.length) {
+          res.status(400).json({ error: 'Выберите один из вариантов ответа.' });
           return;
         }
-
-        const { review } = reviewLesson;
-        const { saved, available } = await database.reviewState(user, reviewLesson.id, reviewRound, day);
-        async function sendSaved(answer: NonNullable<typeof saved>) {
-          res.json({
-            verdict: answer.correct ? 'correct' : 'incorrect',
-            feedback: 'feedback' in answer ? answer.feedback : review.explanation,
-            progress: await progress(),
-          });
-        }
-        if (saved && !transcribing) {
-          await sendSaved(saved);
-          return;
-        }
-        if (!available) throw new AnswerError('Этот вопрос пока недоступен. Обновите список повторений.');
-
-        if (transcribing) {
-          const transcript = await provider.transcribe(new Uint8Array(req.body), 'audio/wav');
-          res.json({ text: transcript });
-          return;
-        }
-        const assessment = await provider.assess(review.prompt, review.criterion, reviewText);
-        if (assessment.verdict === 'clarify') {
-          const current = await database.reviewState(user, reviewLesson.id, reviewRound, day);
-          if (current.saved) await sendSaved(current.saved);
-          else res.json(assessment);
-          return;
-        }
-        const answer = await database.answer(user, {
-          lessonId: reviewLesson.id, phase: 'review', round: reviewRound, text: reviewText,
-          feedback: assessment.feedback, correct: assessment.verdict === 'correct',
-        }, day);
-        await sendSaved(answer);
+        const answer = await database.answer(user, { lessonId: lesson.id, phase, round, choice, correct: question.correct === choice }, day);
+        res.json({ answer, progress: await progress() });
         return;
       }
 
-      const lesson = lessons.find(item => item.id === lessonId);
-      const isLessonPhase = (value: unknown): value is Exclude<Phase, 'review'> => value === 'main' || value === 'apply';
-      if (!lesson || !isLessonPhase(phase) || round !== 0 ||
-          !Number.isInteger(choice) || choice < 0 || choice >= lesson[phase].options.length) {
-        res.status(400).json({ error: 'Выберите один из вариантов ответа.' });
+      const answerText = typeof text === 'string' ? text.trim() : '';
+      if (transcribing ? audioType(req.get('content-type') ?? '') !== 'audio/wav' || !isReviewWav(req.body)
+                       : !answerText || answerText.length > maxReviewText) {
+        res.status(400).json({ error: transcribing ? 'Не удалось прочитать запись. Напишите ответ или запишите его заново.'
+          : 'Напишите ответ длиной до ' + maxReviewText + ' знаков.' });
         return;
       }
-      const saved = await database.answer(user, { lessonId, phase, round, choice, correct: lesson[phase].correct === choice }, day);
-      res.json({ answer: saved, progress: await progress() });
+
+      const readState = () => database.questionState(user, lesson.id, answerPhase, round, day);
+      const { saved, available } = await readState();
+      async function sendSaved(answer: Answer) {
+        res.json({
+          verdict: answer.correct ? 'correct' : 'incorrect',
+          feedback: 'feedback' in answer ? answer.feedback : question.explanation,
+          progress: await progress(),
+        });
+      }
+
+      if (saved && !transcribing) {
+        await sendSaved(saved);
+        return;
+      }
+      if (saved) throw new AnswerError('Ответ уже сохранён. Обновите страницу, чтобы продолжить.');
+      if (!available) throw new AnswerError(phase === 'review'
+        ? 'Этот вопрос пока недоступен. Обновите список повторений.'
+        : 'Этот вопрос пока недоступен. Продолжите урок по порядку.');
+
+      if (transcribing) {
+        const transcript = await provider.transcribe(new Uint8Array(req.body), 'audio/wav');
+        res.json({ text: transcript });
+        return;
+      }
+
+      const assessment = await provider.assess(question.prompt, question.criterion, answerText);
+      if (assessment.verdict === 'clarify') {
+        const current = await readState();
+        if (current.saved) await sendSaved(current.saved);
+        else res.json(assessment);
+        return;
+      }
+      const answer = await database.answer(user, {
+        lessonId: lesson.id, phase, round, text: answerText,
+        feedback: assessment.feedback, correct: assessment.verdict === 'correct',
+      }, day);
+      await sendSaved(answer);
     } catch (error) {
       if (error instanceof ReviewProviderError) {
         res.status(503).json({ error: error.message });

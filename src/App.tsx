@@ -5,10 +5,10 @@ import {
 } from 'lucide-react';
 import { lessons, routeTitle } from './lessons';
 import type { Lesson } from './lessons';
-import type { ChoiceAnswer, Phase, Progress } from '../server/db';
-import { ReviewReply } from './ReviewReply';
+import type { Answer, Phase, Progress } from '../server/db';
+import { QuestionReply } from './QuestionReply';
 import type { ReviewAssessment } from './review-contract';
-import { checkReview, getProgress, saveAnswer, telegram } from './service';
+import { checkAnswer, getProgress, saveAnswer, telegram } from './service';
 import type { Snapshot } from './service';
 
 const tabs = [
@@ -17,7 +17,7 @@ const tabs = [
   { id: 'progress', label: 'Прогресс', icon: BarChart3 },
 ] as const;
 type Tab = typeof tabs[number]['id'];
-type Activity = { lesson: Lesson; phase: Phase; round: number; answer?: ChoiceAnswer; assessment?: ReviewAssessment; result?: boolean };
+type Activity = { lesson: Lesson; phase: Phase; round: number; answer?: Answer; assessment?: ReviewAssessment; result?: boolean };
 
 const formatDay = (day: string) => new Intl.DateTimeFormat('ru', {
   day: 'numeric', month: 'long', timeZone: 'UTC',
@@ -133,7 +133,7 @@ export function App() {
     try {
       const response = await saveAnswer({ lessonId: activity.lesson.id, phase: activity.phase, round: activity.round, choice });
       revision.current++;
-      setActivity({ ...activity, answer: response.answer });
+      setActivity({ ...activity, answer: response.answer, assessment: undefined });
       setProgress(response.progress);
     } catch (problem) {
       setError(errorMessage(problem));
@@ -142,13 +142,13 @@ export function App() {
     }
   }
 
-  async function submitReview(text: string) {
-    if (!activity || activity.phase !== 'review' || pending) return;
+  async function submitText(text: string) {
+    if (!activity || activity.answer || pending) return;
     revision.current++;
     setPending(true);
     setError('');
     try {
-      const { progress: updated, ...assessment } = await checkReview(activity.lesson.id, activity.round, text);
+      const { progress: updated, ...assessment } = await checkAnswer(activity.lesson.id, activity.phase, activity.round, text);
       revision.current++;
       setActivity({ ...activity, assessment });
       if (updated) setProgress(updated);
@@ -162,7 +162,13 @@ export function App() {
   const question = activity?.lesson[activity.phase];
   const savedReview = progress?.reviews.find(review => review.lessonId === activity?.lesson.id);
   const isReview = activity?.phase === 'review';
-  const reviewDone = isReview && activity.assessment && activity.assessment.verdict !== 'clarify';
+  const savedAnswer = activity?.answer;
+  const choiceAnswer = savedAnswer && 'choice' in savedAnswer ? savedAnswer : undefined;
+  const assessment = activity?.assessment;
+  const finalAssessment = assessment?.verdict === 'clarify' ? undefined : assessment;
+  const answered = !!(savedAnswer || finalAssessment);
+  const correct = savedAnswer?.correct ?? finalAssessment?.verdict === 'correct';
+  const feedback = savedAnswer && 'feedback' in savedAnswer ? savedAnswer.feedback : finalAssessment?.feedback;
 
   return <>
     <header className="masthead">
@@ -195,45 +201,45 @@ export function App() {
           </div>
         </section> : <section className="question-panel">
           <div className="question-meta">
-            <span className="eyebrow">{isReview ? 'Повторение' : activity.phase === 'main' ? 'Вопрос дня' : 'Применяем идею'}</span>
+            <span className="eyebrow">{isReview ? 'Повторение' : activity.phase === 'main' ? 'Главный вопрос' : 'Применяем идею'}</span>
             <span>{isReview ? activity.lesson.title : `Вопрос ${activity.phase === 'main' ? '1' : '2'} из 2`}</span>
           </div>
           {!isReview && <div className="question-line" aria-hidden><span /><span className={activity.phase === 'apply' ? 'filled' : ''} /></div>}
           <h1 ref={titleRef} tabIndex={-1}>{question.prompt}</h1>
-          {isReview ? reviewDone ? <section className="feedback" aria-label="Оценка ответа">
-            <h2 tabIndex={-1} ref={feedbackRef}>{activity.assessment?.verdict === 'correct' ? 'Верно!' : 'Есть ошибка'}</h2>
-            <p>{activity.assessment?.feedback}</p>
-            <details className="review-explanation">
+          {!answered && <QuestionReply key={`${activity.lesson.id}:${activity.phase}:${activity.round}`}
+            lessonId={activity.lesson.id} phase={activity.phase} round={activity.round}
+            pending={pending} clarification={activity.assessment} onCheck={submitText} />}
+          {!isReview && (!answered || choiceAnswer) && <details className="choice-fallback" open={choiceAnswer ? true : undefined}>
+            <summary>Выбрать вариант ответа</summary>
+            <div className="answers" aria-label="Варианты ответа">
+              {question.options.map((option, index) => {
+                const right = !!choiceAnswer && question.correct === index;
+                const wrong = choiceAnswer?.choice === index && !right;
+                return <button key={option} disabled={pending || answered} className={`answer ${right ? 'right' : wrong ? 'wrong' : ''}`} onClick={() => submit(index)}>
+                  <span className="option-letter" aria-hidden>{['А', 'Б', 'В', 'Г'][index]}</span>
+                  {option}
+                  {right && <Check size={20} aria-label="Правильный вариант" />}
+                  {wrong && <X size={20} aria-label="Вы выбрали этот вариант" />}
+                </button>;
+              })}
+            </div>
+          </details>}
+          {error && <p className="error" role="alert">{error}</p>}
+          {answered && <section className="feedback" aria-label="Объяснение">
+            <h2 tabIndex={-1} ref={feedbackRef}>{correct ? 'Верно!' : choiceAnswer ? 'Вот как это работает' : 'Есть ошибка'}</h2>
+            {feedback && feedback !== question.explanation && <p>{feedback}</p>}
+            {isReview ? <details className="review-explanation">
               <summary>Разбор и источник</summary>
               <p>{question.explanation}</p>
               <QuestionSource url={question.source ?? activity.lesson.source} />
-            </details>
-            <button className="button primary" onClick={() => setActivity({ ...activity, result: true })}>Готово <ArrowRight size={18} aria-hidden /></button>
-          </section> : <ReviewReply key={`${activity.lesson.id}:${activity.round}`} lessonId={activity.lesson.id} round={activity.round}
-            pending={pending} clarification={activity.assessment} onCheck={submitReview} />
-          : <div className="answers" aria-label="Варианты ответа">
-            {question.options.map((option, index) => {
-              const chosen = activity.answer?.choice === index;
-              const right = !!activity.answer && question.correct === index;
-              const wrong = chosen && !right;
-              return <button key={option} disabled={pending || !!activity.answer} className={`answer ${right ? 'right' : wrong ? 'wrong' : ''}`} onClick={() => submit(index)}>
-                <span className="option-letter" aria-hidden>{['А', 'Б', 'В', 'Г'][index]}</span>
-                {option}
-                {right && <Check size={20} aria-label="Правильный вариант" />}
-                {wrong && <X size={20} aria-label="Вы выбрали этот вариант" />}
-              </button>;
-            })}
-          </div>}
-          {pending && <p className="muted" role="status">{isReview ? 'Проверяем ответ…' : 'Сохраняем ответ…'}</p>}
-          {error && <p className="error" role="alert">{error}</p>}
-          {activity.answer && <section className="feedback" aria-label="Объяснение">
-            <h2 tabIndex={-1} ref={feedbackRef}>{activity.answer.correct ? 'Верно!' : 'Вот как это работает'}</h2>
-            <p>{question.explanation}</p>
-            <QuestionSource url={question.source ?? activity.lesson.source} />
+            </details> : <>
+              <p>{question.explanation}</p>
+              <QuestionSource url={question.source ?? activity.lesson.source} />
+            </>}
             <button className="button primary" onClick={() => setActivity(activity.phase === 'main'
-              ? { ...activity, phase: 'apply', answer: undefined }
+              ? { lesson: activity.lesson, phase: 'apply', round: 0 }
               : { ...activity, result: true })}>
-              {activity.phase === 'main' ? 'Следующий вопрос' : 'К итогам'} <ArrowRight size={18} aria-hidden />
+              {isReview ? 'Готово' : activity.phase === 'main' ? 'Следующий вопрос' : 'К итогам'} <ArrowRight size={18} aria-hidden />
             </button>
           </section>}
         </section>}
