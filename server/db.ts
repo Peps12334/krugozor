@@ -3,18 +3,22 @@ import type { PoolClient } from 'pg';
 import { addDays, nextReview } from './calendar.js';
 import { lessons } from '../src/lessons.js';
 import { stories } from '../src/stories.js';
+import type { FinalVerdict } from '../src/review-contract.js';
 
 export type Phase = 'main' | 'apply' | 'scene' | 'review';
 export type ChoiceAnswer = { lessonId: string; phase: Phase; round: number; choice: number; correct: boolean };
-export type TextAnswer = { lessonId: string; phase: Phase; round: number; text: string; feedback: string; correct: boolean };
+export type TextAnswer = { lessonId: string; phase: Phase; round: number; text: string; feedback: string; correct: boolean; verdict?: FinalVerdict };
 export type Answer = ChoiceAnswer | TextAnswer;
 type ScheduledReview = { lessonId: string; due: string; round: number };
-type AnswerRow = { choice: number | null; correct: boolean; answer_text: string | null; feedback: string | null };
+type AnswerRow = { choice: number | null; correct: boolean; answer_text: string | null; feedback: string | null; answer_verdict: FinalVerdict | null };
 
 function storedAnswer(lessonId: string, phase: Phase, round: number, row: AnswerRow): Answer | undefined {
   if (row.choice !== null) return { lessonId, phase, round, choice: row.choice, correct: row.correct };
   if (row.answer_text !== null && row.feedback !== null) {
-    return { lessonId, phase, round, text: row.answer_text, feedback: row.feedback, correct: row.correct };
+    return {
+      lessonId, phase, round, text: row.answer_text, feedback: row.feedback, correct: row.correct,
+      ...(row.answer_verdict && { verdict: row.answer_verdict }),
+    };
   }
 }
 export type Progress = {
@@ -22,7 +26,7 @@ export type Progress = {
   lessons: Record<string, { main?: Answer; apply?: Answer; completed: boolean }>;
   stories: Record<string, { answered: number; completed: boolean }>;
   reviews: ScheduledReview[];
-  storyReviews: ScheduledReview[];
+  activeStoryReviews: ScheduledReview[];
 };
 
 const schema = `
@@ -43,6 +47,13 @@ const schema = `
   );
   DO $$
   BEGIN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_attribute WHERE attrelid = 'krugozor_answers'::regclass
+        AND attname = 'answer_verdict' AND NOT attisdropped
+    ) THEN
+      ALTER TABLE krugozor_answers ADD COLUMN answer_verdict TEXT
+        CHECK (answer_verdict IN ('correct', 'alternative', 'incorrect'));
+    END IF;
     IF EXISTS (
       SELECT 1 FROM pg_attribute
       WHERE attrelid = 'krugozor_answers'::regclass AND attname = 'choice' AND attnotnull
@@ -107,19 +118,19 @@ export function createStore(connectionString: string) {
       lesson_id: string; phase: Phase | null; round: number;
       completed: boolean; due: string | null; review_round: number; scene_count: number;
     }>(`
-      SELECT a.lesson_id, a.phase, a.round, a.choice, a.correct, a.answer_text, a.feedback,
+      SELECT a.lesson_id, a.phase, a.round, a.choice, a.correct, a.answer_text, a.feedback, a.answer_verdict,
              false AS completed, NULL AS due, 0 AS review_round, 0 AS scene_count
         FROM krugozor_answers a WHERE a.user_id = $1 AND a.phase IN ('main', 'apply')
       UNION ALL
-      SELECT a.lesson_id, 'scene', 0, NULL, false, NULL, NULL, false, NULL, 0, COUNT(*)::int
+      SELECT a.lesson_id, 'scene', 0, NULL, false, NULL, NULL, NULL, false, NULL, 0, COUNT(*)::int
         FROM krugozor_answers a WHERE a.user_id = $1 AND a.phase = 'scene'
         GROUP BY a.lesson_id
       UNION ALL
-      SELECT p.lesson_id, NULL, 0, NULL, false, NULL, NULL, true, p.review_due::text, p.review_round, 0
+      SELECT p.lesson_id, NULL, 0, NULL, false, NULL, NULL, NULL, true, p.review_due::text, p.review_round, 0
         FROM krugozor_progress p WHERE p.user_id = $1
     `, [user]);
 
-    const result: Progress = { day, lessons: Object.create(null), stories: Object.create(null), reviews: [], storyReviews: [] };
+    const result: Progress = { day, lessons: Object.create(null), stories: Object.create(null), reviews: [], activeStoryReviews: [] };
     const known = new Set(lessons.map(lesson => lesson.id));
     const storyIds = new Set(stories.map(story => story.id));
     for (const row of rows) {
@@ -137,13 +148,13 @@ export function createStore(connectionString: string) {
         continue;
       }
       if (row.due) {
-        const target = storyIds.has(row.lesson_id) ? result.storyReviews : result.reviews;
+        const target = storyIds.has(row.lesson_id) ? result.activeStoryReviews : result.reviews;
         target.push({ lessonId: row.lesson_id, due: row.due, round: row.review_round });
       }
     }
     const byDate = (left: ScheduledReview, right: ScheduledReview) => left.due.localeCompare(right.due) || left.lessonId.localeCompare(right.lessonId);
     result.reviews.sort(byDate);
-    result.storyReviews.sort(byDate);
+    result.activeStoryReviews.sort(byDate);
     return result;
   }
 
@@ -152,7 +163,7 @@ export function createStore(connectionString: string) {
     const { rows: [row] } = await pool.query<AnswerRow & {
       due: string | null; review_round: number; answered: boolean;
     }>(`
-      SELECT p.review_due::text AS due, p.review_round, a.choice, a.correct, a.answer_text, a.feedback,
+      SELECT p.review_due::text AS due, p.review_round, a.choice, a.correct, a.answer_text, a.feedback, a.answer_verdict,
              a.user_id IS NOT NULL AS answered
       FROM krugozor_progress p
       LEFT JOIN krugozor_answers a ON a.user_id = p.user_id AND a.lesson_id = p.lesson_id
@@ -171,7 +182,7 @@ export function createStore(connectionString: string) {
       const { rows: [row] } = await pool.query<AnswerRow & {
         answered: boolean; scene_count: number;
       }>(`
-        SELECT a.choice, a.correct, a.answer_text, a.feedback,
+        SELECT a.choice, a.correct, a.answer_text, a.feedback, a.answer_verdict,
                a.user_id IS NOT NULL AS answered, s.scene_count
         FROM (SELECT COUNT(*)::int AS scene_count FROM krugozor_answers
               WHERE user_id = $1 AND lesson_id = $2 AND phase = 'scene') s
@@ -205,7 +216,7 @@ export function createStore(connectionString: string) {
     await client.query('SELECT id FROM krugozor_learners WHERE id = $1 FOR UPDATE', [user]);
 
     const existing = await client.query<AnswerRow>(
-      'SELECT choice, correct, answer_text, feedback FROM krugozor_answers WHERE user_id = $1 AND lesson_id = $2 AND phase = $3 AND round = $4',
+      'SELECT choice, correct, answer_text, feedback, answer_verdict FROM krugozor_answers WHERE user_id = $1 AND lesson_id = $2 AND phase = $3 AND round = $4',
       [user, lessonId, phase, round],
     );
     if (existing.rows[0]) {
@@ -256,10 +267,11 @@ export function createStore(connectionString: string) {
     }
 
     await client.query(`
-      INSERT INTO krugozor_answers (user_id, lesson_id, phase, round, choice, correct, answer_text, feedback)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      INSERT INTO krugozor_answers (user_id, lesson_id, phase, round, choice, correct, answer_text, feedback, answer_verdict)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
     `, [user, lessonId, phase, round, 'choice' in answer ? answer.choice : null,
-      correct, 'text' in answer ? answer.text : null, 'feedback' in answer ? answer.feedback : null]);
+      correct, 'text' in answer ? answer.text : null, 'feedback' in answer ? answer.feedback : null,
+      'verdict' in answer ? answer.verdict ?? null : null]);
     return answer;
   }
 

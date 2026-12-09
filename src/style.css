@@ -162,6 +162,7 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .scene-meter { margin-top: 9px; }
 .scene-opening { margin-top: clamp(18px, 4vw, 28px); max-width: 62ch; }
 .scene-setting { color: var(--accent); font-weight: 850; font-size: 13px; margin-bottom: 5px; }
+.scene-title { font-family: var(--display); font-size: clamp(20px, 3.2vw, 28px); line-height: 1.18; margin-bottom: 6px; }
 .scene-lead { color: var(--muted); font-size: clamp(15px, 2.4vw, 17px); line-height: 1.55; }
 .scene-opening + h1 { font-size: clamp(27px, 4.8vw, 45px); letter-spacing: -.045em; margin-block: 16px; }
 .answers { display: grid; gap: 8px; }
@@ -176,6 +177,7 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .answer.wrong .option-letter { background: #f3ddd4; }
 .feedback { background: var(--soft); border: 1px solid #dfd1ec; border-radius: 8px; padding: 17px; margin-top: 16px; }
 .feedback h2 { font-size: 22px; }
+.historical-heading { margin: 12px 0 0; font-size: 14px; font-weight: 850; }
 .feedback p { margin: 6px 0 10px; }
 .feedback a { color: var(--accent); font-size: 13px; font-weight: 850; text-underline-offset: 3px; }
 .feedback .button { display: flex; margin-top: 14px; }

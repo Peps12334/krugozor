@@ -17,7 +17,15 @@ export function audioType(mime: string): ReviewAudioType | undefined {
   return Object.prototype.hasOwnProperty.call(reviewAudioFormats, format) ? format as ReviewAudioType : undefined;
 }
 
+export const reviewVerdicts = ['correct', 'alternative', 'incorrect', 'clarify'] as const;
+export type ReviewVerdict = (typeof reviewVerdicts)[number];
+export type FinalVerdict = Exclude<ReviewVerdict, 'clarify'>;
+
+export function isAcceptedVerdict(verdict?: ReviewVerdict) {
+  return verdict === 'correct' || verdict === 'alternative';
+}
+
 export type ReviewAssessment = {
-  verdict: 'correct' | 'incorrect' | 'clarify';
+  verdict: ReviewVerdict;
   feedback: string;
 };

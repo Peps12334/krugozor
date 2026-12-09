@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, BarChart3, BookOpen, Check, Clock3, Compass, RotateCcw, X } from 'lucide-react';
 import type { Answer, Progress } from '../server/db';
 import { QuestionReply } from './QuestionReply';
+import { isAcceptedVerdict } from './review-contract';
 import type { ReviewAssessment } from './review-contract';
 import { checkAnswer, getProgress, saveAnswer, telegram } from './service';
 import type { Snapshot } from './service';
@@ -105,7 +106,8 @@ export function App() {
   const assessment = activity?.assessment;
   const finalAssessment = assessment?.verdict === 'clarify' ? undefined : assessment;
   const answered = !!(savedAnswer || finalAssessment);
-  const correct = savedAnswer?.correct ?? finalAssessment?.verdict === 'correct';
+  const verdict = savedAnswer && 'verdict' in savedAnswer ? savedAnswer.verdict : finalAssessment?.verdict;
+  const correct = savedAnswer?.correct ?? isAcceptedVerdict(verdict);
   const feedback = savedAnswer && 'feedback' in savedAnswer ? savedAnswer.feedback : finalAssessment?.feedback;
 
   useEffect(() => {
@@ -115,7 +117,7 @@ export function App() {
   const completed = stories.filter(story => progress?.stories?.[story.id]?.completed);
   const unfinished = stories.filter(story => !progress?.stories?.[story.id]?.completed);
   const next = unfinished.find(story => progress?.stories?.[story.id]?.answered) ?? unfinished[0];
-  const reviews = progress?.storyReviews ?? [];
+  const reviews = progress?.activeStoryReviews ?? [];
   const due = reviews.filter(item => progress && item.due <= progress.day);
 
   function navigate(destination: Tab) {
@@ -208,6 +210,7 @@ export function App() {
               <div className="scene-meter"><Meter count={answered ? activity.round : activity.round - 1} total={activity.story.scenes.length} /></div>
               <div className="scene-opening">
                 <p id="scene-setting" className="scene-setting">{scene.setting}</p>
+                <p className="scene-title">{scene.title}</p>
                 <p id="scene-lead" className="scene-lead">{scene.lead}</p>
               </div>
             </>}
@@ -215,11 +218,11 @@ export function App() {
             {!answered && <QuestionReply key={`${activity.story.id}:${activity.phase}:${activity.round}`}
               lessonId={activity.story.id} phase={activity.phase} round={activity.round}
               pending={pending} clarification={activity.assessment} onCheck={submitAnswer} />}
-            {!isReview && (!answered || choiceAnswer) && <details key={activity.round} className="choice-fallback" open={choiceAnswer ? true : undefined}>
+            {scene && (!answered || choiceAnswer) && <details key={activity.round} className="choice-fallback" open={choiceAnswer ? true : undefined}>
               <summary>Выбрать вариант ответа</summary>
               <div className="answers" aria-label="Варианты ответа">
-                {question.options.map((option, index) => {
-                  const right = !!choiceAnswer && question.correct === index;
+                {scene.options.map((option, index) => {
+                  const right = !!choiceAnswer && scene.correct === index;
                   const wrong = choiceAnswer?.choice === index && !right;
                   return <button key={option} disabled={pending || answered} className={`answer ${right ? 'right' : wrong ? 'wrong' : ''}`} onClick={() => submitAnswer(index)}>
                     <span className="option-letter" aria-hidden>{['А', 'Б', 'В', 'Г'][index]}</span>
@@ -232,8 +235,9 @@ export function App() {
             </details>}
             {error && <p className="error" role="alert">{error}</p>}
             {answered && <section className="feedback" aria-label="Что произошло">
-              <h2 tabIndex={-1} ref={feedbackRef}>{correct ? 'Верно!' : 'Как это было'}</h2>
+              <h2 tabIndex={-1} ref={feedbackRef}>{verdict === 'alternative' ? 'Разумное альтернативное решение' : correct ? 'Верно!' : 'Решение не подходит'}</h2>
               {feedback && feedback !== question.explanation && <p>{feedback}</p>}
+              {scene && <h3 className="historical-heading">Как это было</h3>}
               <p>{question.explanation}</p>
               <QuestionSource url={question.source ?? activity.story.source} />
               <button className="button primary" onClick={() => setActivity(nextScene
@@ -254,11 +258,11 @@ export function App() {
                 <p className="hero-intro">{next.introduction}</p>
                 <button className="button primary" onClick={() => start(next)}>{progress.stories?.[next.id]?.answered ? 'Продолжить' : 'Начать'} <ArrowRight size={20} aria-hidden /></button>
               </div>
-              <figure className={`hero-art ${next.id === 'first-car' ? 'hero-art-engraving' : ''}`}>
+              <figure className={`hero-art ${next.id === 'photography' ? 'hero-art-engraving' : ''}`}>
                 <img src={`/${next.illustration.file}.webp`} alt="" />
                 <figcaption className="image-caption"><strong>{next.illustration.caption}</strong><span>{next.era}</span></figcaption>
               </figure>
-            </article> : <section className="state-box panel"><h2>Обе истории пройдены</h2><p>Когда подойдёт срок, можно будет вернуться к главным идеям.</p><button className="button secondary" onClick={() => navigate('progress')}>Посмотреть прогресс <ArrowRight size={18} aria-hidden /></button></section>}
+            </article> : <section className="state-box panel"><h2>Все истории пройдены</h2><p>Когда подойдёт срок, можно будет вернуться к главным идеям.</p><button className="button secondary" onClick={() => navigate('progress')}>Посмотреть прогресс <ArrowRight size={18} aria-hidden /></button></section>}
             {due.length > 0 && <section className="review-strip">
               <span className="tile-icon"><RotateCcw size={22} aria-hidden /></span>
               <div><h2>Пора повторить</h2><p>{questionCount(due.length)} на сегодня</p></div>

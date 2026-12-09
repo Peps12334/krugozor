@@ -15,10 +15,10 @@ test.use({
   launchOptions: { args: process.env.REVIEW_TEST_REAL_MIC === '1' ? [] : ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
 });
 
-test('две независимые истории по восемь сцен, голос, текст и повторение', async ({ page, context }) => {
+test('три истории, свободные решения, возобновление и повторение', async ({ page, context }) => {
   const database = createStore(process.env.DATABASE_URL!);
   process.env.DEMO_MODE = '1';
-  const [car, light] = stories;
+  const [photo, cold, books] = stories;
   let now = new Date('2026-12-09T12:00:00Z');
   let transcriptions = 0;
   let assessments = 0;
@@ -27,20 +27,25 @@ test('две независимые истории по восемь сцен, �
       expect(mime).toBe('audio/wav');
       expect(Buffer.from(audio).toString('ascii', 0, 4)).toBe('RIFF');
       if (++transcriptions === 2) throw new ReviewProviderError('Не удалось расшифровать запись.');
-      return 'Двигатель';
+      return 'Сделать специальное устройство';
     },
-    async assess(prompt, criterion, answer) {
+    async assess(prompt, criterion, answer, historicalApproach) {
       assessments++;
       if (answer === 'симуляция сбоя проверки') throw new ReviewProviderError('Сервис временно недоступен.');
-      if (prompt.includes(car.scenes[0].prompt)) {
-        expect(prompt).toContain(car.scenes[0].lead);
-        expect(criterion).toBe(car.scenes[0].criterion);
-        if (answer === 'Двигатель') return { verdict: 'clarify', feedback: 'Какой двигатель ты выберешь?' };
-        expect(answer).toBe('Поставить паровую машину и крутить ею колёса');
+      if (prompt.includes(photo.scenes[0].prompt)) {
+        expect(prompt).toContain(photo.scenes[0].lead);
+        expect(criterion).toBe(photo.scenes[0].criterion);
+        expect(historicalApproach).toBe(photo.scenes[0].options[0]);
+        if (answer === 'Сделать специальное устройство') return { verdict: 'clarify', feedback: 'Как оно будет переносить изображение?' };
+        if (answer === 'Проецировать изображение на бумагу') return { verdict: 'correct', feedback: 'Проекция поможет обвести контуры.' };
+        if (answer === 'Нанять другого художника') return { verdict: 'incorrect', feedback: 'Перспективу по-прежнему придётся строить вручную.' };
+        if (answer === 'Обводить здания на прозрачной рамке') return { verdict: 'alternative', feedback: 'Рамка помогает перенести видимые контуры.' };
+        expect(answer).toBe('Перенести пропорции с помощью сетки');
+        return { verdict: 'alternative', feedback: 'Сетка помогает переносить детали по квадратам и сохранять пропорции.' };
       } else {
-        expect(prompt).toBe(car.review.prompt);
-        expect(criterion).toBe(car.review.criterion);
-        expect(answer).toBe('Поставить заправки, чтобы пополнять запас по дороге');
+        expect(prompt).toBe(photo.review.prompt);
+        expect(criterion).toBe(photo.review.criterion);
+        expect(answer).toBe('Снимать по датчику движения и сохранять фотографии на карту памяти');
       }
       return { verdict: 'correct', feedback: 'Верно, это решает задачу.' };
     },
@@ -65,6 +70,7 @@ test('две независимые истории по восемь сцен, �
     async function sceneIsVisible(scene: Scene, round: number) {
       await expect(page.getByText(`Сцена ${round} из 8`)).toBeVisible();
       await expect(page.getByText(scene.setting, { exact: true })).toBeVisible();
+      await expect(page.getByText(scene.title, { exact: true })).toBeVisible();
       await expect(page.getByText(scene.lead, { exact: true })).toBeVisible();
       await expect(page.getByRole('heading', { name: scene.prompt, exact: true })).toBeVisible();
       await expect(voice).toBeVisible();
@@ -102,7 +108,7 @@ test('две независимые истории по восемь сцен, �
     });
     await context.grantPermissions(['microphone'], { origin });
     await page.goto(origin);
-    await expect(page.getByRole('heading', { name: car.title })).toBeVisible();
+    await expect(page.getByRole('heading', { name: photo.title })).toBeVisible();
     await expect.poll(() => page.locator('.hero-art img').evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     for (const [width, height] of [[390, 480], [768, 900], [1440, 900], [375, 667]]) {
       await page.setViewportSize({ width, height });
@@ -116,40 +122,43 @@ test('две независимые истории по восемь сцен, �
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 'Начать' })).toBeFocused();
     await page.keyboard.press('Enter');
-    await sceneIsVisible(car.scenes[0], 1);
+    await sceneIsVisible(photo.scenes[0], 1);
 
-    const locked = await page.request.post(origin + '/api/learn', { data: { phase: 'scene', lessonId: car.id, round: 2, text: 'Пропустить первую сцену' } });
+    const locked = await page.request.post(origin + '/api/learn', { data: { phase: 'scene', lessonId: photo.id, round: 2, text: 'Пропустить первую сцену' } });
     expect(locked.status()).toBe(409);
     expect(assessments).toBe(0);
     const audio = await record();
     expect(audio.get('phase')).toBe('scene');
     expect(audio.get('round')).toBe('1');
-    await expect(editor).toHaveValue('Двигатель');
+    await expect(editor).toHaveValue('Сделать специальное устройство');
     await check.click();
     await expect(page.getByRole('status')).toContainText('Нужно уточнить');
-    expect((await state()).stories[car.id]).toBeUndefined();
+    expect((await state()).stories[photo.id]).toBeUndefined();
     await editor.fill('симуляция сбоя проверки');
     await check.click();
     await expect(page.getByRole('alert')).toContainText('временно недоступен');
-    expect((await state()).storyReviews).toHaveLength(0);
-    await editor.fill('Поставить паровую машину и крутить ею колёса');
+    expect((await state()).activeStoryReviews).toHaveLength(0);
+    await editor.fill('Перенести пропорции с помощью сетки');
     await check.click();
-    await expect(page.getByText(car.scenes[0].explanation, { exact: true })).toBeVisible();
-    const replay = await page.request.post(origin + '/api/learn', { data: { phase: 'scene', lessonId: car.id, round: 1, text: 'Очень другой ответ' } });
-    expect((await replay.json()).verdict).toBe('correct');
+    await expect(page.getByText(photo.scenes[0].explanation, { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Разумное альтернативное решение' })).toBeVisible();
+    await expect(page.getByText('Сетка помогает переносить детали по квадратам и сохранять пропорции.')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Как это было' })).toBeVisible();
+    const replay = await page.request.post(origin + '/api/learn', { data: { phase: 'scene', lessonId: photo.id, round: 1, text: 'Очень другой ответ' } });
+    expect((await replay.json()).verdict).toBe('alternative');
     expect(assessments).toBe(3);
 
     await page.reload();
     await page.getByRole('button', { name: 'Темы' }).click();
-    await expect(page.getByRole('listitem')).toHaveCount(2);
-    await storyCard(light.title).getByRole('button', { name: 'Начать' }).click();
-    await sceneIsVisible(light.scenes[0], 1);
-    expect((await record()).get('lessonId')).toBe(light.id);
+    await expect(page.getByRole('listitem')).toHaveCount(3);
+    await storyCard(cold.title).getByRole('button', { name: 'Начать' }).click();
+    await sceneIsVisible(cold.scenes[0], 1);
+    expect((await record()).get('lessonId')).toBe(cold.id);
     await expect(page.getByRole('alert')).toContainText('Можно написать ответ здесь.');
     await expect(editor).toBeVisible();
-    await choose(light.scenes[0], 1);
-    await expect(page.getByRole('heading', { name: 'Как это было' })).toBeVisible();
-    for (const [index, scene] of light.scenes.entries()) {
+    await choose(cold.scenes[0], (cold.scenes[0].correct + 1) % 3);
+    await expect(page.getByRole('heading', { name: 'Решение не подходит' })).toBeVisible();
+    for (const [index, scene] of cold.scenes.entries()) {
       if (index === 0) continue;
       await next.click();
       await sceneIsVisible(scene, index + 1);
@@ -159,8 +168,8 @@ test('две независимые истории по восемь сцен, �
     await expect(page.getByRole('heading', { name: 'История пройдена' })).toBeVisible();
     await expect(page.getByText('Вернёмся к этой идее 10 декабря.')).toBeVisible();
     await page.getByRole('button', { name: 'К историям' }).click();
-    await storyCard(car.title).getByRole('button', { name: 'Продолжить' }).click();
-    for (const [index, scene] of car.scenes.entries()) {
+    await storyCard(photo.title).getByRole('button', { name: 'Продолжить' }).click();
+    for (const [index, scene] of photo.scenes.entries()) {
       if (index === 0) continue;
       if (index > 1) await next.click();
       await sceneIsVisible(scene, index + 1);
@@ -169,24 +178,48 @@ test('две независимые истории по восемь сцен, �
     await page.getByRole('button', { name: 'К итогам' }).click();
     await expect(page.getByText('Вернёмся к этой идее 12 декабря.')).toBeVisible();
 
+    await page.getByRole('button', { name: 'К историям' }).click();
+    await storyCard(books.title).getByRole('button', { name: 'Начать' }).click();
+    for (const [index, scene] of books.scenes.entries()) {
+      if (index > 0) await next.click();
+      await sceneIsVisible(scene, index + 1);
+      await choose(scene);
+    }
+    await page.getByRole('button', { name: 'К итогам' }).click();
+    await expect(page.getByText('Вернёмся к этой идее 12 декабря.')).toBeVisible();
     await page.reload();
-    await expect(page.getByRole('heading', { name: 'Обе истории пройдены' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Все истории пройдены' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Повторить' })).toHaveCount(0);
     now = new Date('2026-12-12T12:00:00Z');
     await page.reload();
-    await expect(page.getByText('2 вопроса на сегодня')).toBeVisible();
+    await expect(page.getByText('3 вопроса на сегодня')).toBeVisible();
     await page.getByRole('button', { name: 'Прогресс', exact: true }).click();
     await page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Повторить' }) })
-      .filter({ hasText: car.title }).getByRole('button', { name: 'Повторить' }).click();
-    await expect(page.getByRole('heading', { name: car.review.prompt })).toBeVisible();
+      .filter({ hasText: photo.title }).getByRole('button', { name: 'Повторить' }).click();
+    await expect(page.getByRole('heading', { name: photo.review.prompt })).toBeVisible();
     await expect(voice).toBeVisible();
     await written.click();
-    await editor.fill('Поставить заправки, чтобы пополнять запас по дороге');
+    await editor.fill('Снимать по датчику движения и сохранять фотографии на карту памяти');
     await check.click();
     await page.getByRole('button', { name: 'Готово' }).click();
     await expect(page.getByText('Вернёмся к этой идее 16 декабря.')).toBeVisible();
-    expect((await state()).storyReviews).toContainEqual({ lessonId: car.id, due: '2026-12-16', round: 2 });
+    expect((await state()).activeStoryReviews).toContainEqual({ lessonId: photo.id, due: '2026-12-16', round: 2 });
     expect((await state()).reviews).toEqual([]);
+
+    for (const [text, verdict] of [
+      ['Проецировать изображение на бумагу', 'correct'],
+      ['Обводить здания на прозрачной рамке', 'alternative'],
+      ['Нанять другого художника', 'incorrect'],
+    ]) {
+      const session = await fetch(origin + '/api/learn');
+      const cookie = session.headers.getSetCookie()[0].split(';')[0];
+      const response = await fetch(origin + '/api/learn', { method: 'POST',
+        headers: { cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phase: 'scene', lessonId: photo.id, round: 1, text }),
+      });
+      expect(response.status).toBe(200);
+      expect((await response.json()).verdict).toBe(verdict);
+    }
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await database.close();

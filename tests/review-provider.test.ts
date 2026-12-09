@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createReviewProvider, ReviewProviderError } from '../server/review-provider';
 import { lessons } from '../src/lessons';
+import { stories } from '../src/stories';
 
 test('Cloudflare Whisper получает аудио, а DeepSeek — только вопрос, критерий и текст', async (t) => {
   const account = 'a'.repeat(32);
@@ -63,4 +64,29 @@ test('Cloudflare Whisper получает аудио, а DeepSeek — тольк
   process.env.BAZAARLINK_API_KEY = '';
   await assert.rejects(provider.assess(prompt, criterion, text), /не подключён/);
   assert.equal(checks, 4);
+});
+
+test('DeepSeek получает исторический ориентир и может вернуть статус альтернативы', async (t) => {
+  const previous = process.env.BAZAARLINK_API_KEY;
+  process.env.BAZAARLINK_API_KEY = 'test-deepseek-token';
+  t.after(() => {
+    if (previous === undefined) delete process.env.BAZAARLINK_API_KEY;
+    else process.env.BAZAARLINK_API_KEY = previous;
+  });
+  const scene = stories[0].scenes[0];
+  const approach = scene.options[scene.correct];
+  const provider = createReviewProvider(async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    assert.match(body.messages[0].content, /другой работоспособный способ/);
+    assert.deepEqual(JSON.parse(body.messages[1].content), {
+      question: scene.prompt, criterion: scene.criterion, answer: 'Использовать сетку', historicalApproach: approach,
+    });
+    return Response.json({ choices: [{
+      finish_reason: 'stop',
+      message: { content: '{"verdict":"alternative","feedback":"Сетка помогает перенести пропорции по частям."}' },
+    }] });
+  });
+  assert.deepEqual(await provider.assess(scene.prompt, scene.criterion, 'Использовать сетку', approach), {
+    verdict: 'alternative', feedback: 'Сетка помогает перенести пропорции по частям.',
+  });
 });

@@ -88,27 +88,32 @@ test('истории хранят независимый прогресс и н�
   const db = createStore(process.env.DATABASE_URL!);
   const learner = `test:${randomUUID()}`;
   const day = '2026-12-09';
-  const [car, light] = stories;
-  const first = { lessonId: car.id, phase: 'scene', round: 1, text: 'Поставить двигатель', feedback: 'Подходит.', correct: true } as const;
+  const [photo, cold] = stories;
+  const first = { lessonId: photo.id, phase: 'scene', round: 1, text: 'Сетка для переноса пропорций', feedback: 'Подходит.',
+    correct: true, verdict: 'alternative' } as const;
   const next = { ...first, round: 2 };
   try {
-    assert.equal((await db.questionState(learner, car.id, 'scene', 2, day)).available, false);
+    assert.equal((await db.questionState(learner, photo.id, 'scene', 2, day)).available, false);
     await assert.rejects(db.answer(learner, next, day), AnswerError);
-    await db.answer(learner, { ...first, lessonId: light.id }, day);
-    for (let round = 1; round < car.scenes.length; round++) {
+    await db.answer(learner, { ...first, lessonId: cold.id }, day);
+    for (let round = 1; round < photo.scenes.length; round++) {
       await db.answer(learner, { ...first, round }, day);
     }
     const before = await db.progress(learner, day);
-    assert.deepEqual(before.stories[car.id], { answered: car.scenes.length - 1, completed: false });
-    assert.deepEqual(before.stories[light.id], { answered: 1, completed: false });
-    assert.equal(before.storyReviews.length, 0);
-    const last = { ...first, round: car.scenes.length };
+    assert.deepEqual(before.stories[photo.id], { answered: photo.scenes.length - 1, completed: false });
+    assert.deepEqual(before.stories[cold.id], { answered: 1, completed: false });
+    assert.equal(before.activeStoryReviews.length, 0);
+    const last = { ...first, round: photo.scenes.length };
     const final = await Promise.all([db.answer(learner, last, day), db.answer(learner, { ...last, text: 'дубль' }, day)]);
     assert.deepEqual(final[0], final[1]);
-    await assert.rejects(db.answer(learner, { ...last, round: car.scenes.length + 1 }, day), AnswerError);
+    await assert.rejects(db.answer(learner, { ...last, round: photo.scenes.length + 1 }, day), AnswerError);
     const after = await db.progress(learner, day);
-    assert.deepEqual(after.stories[car.id], { answered: car.scenes.length, completed: true });
-    assert.deepEqual(after.storyReviews, [{ lessonId: car.id, round: 1, due: '2026-12-12' }]);
+    assert.deepEqual(after.stories[photo.id], { answered: photo.scenes.length, completed: true });
+    assert.deepEqual(after.activeStoryReviews, [{ lessonId: photo.id, round: 1, due: '2026-12-12' }]);
+    const reopened = createStore(process.env.DATABASE_URL!);
+    try {
+      assert.deepEqual((await reopened.questionState(learner, photo.id, 'scene', 1, day)).saved, first);
+    } finally { await reopened.close(); }
     assert.deepEqual(after.reviews, []);
   } finally { await db.close(); }
 });

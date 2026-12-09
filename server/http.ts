@@ -3,7 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'node:crypto';
 import { lessons } from '../src/lessons.js';
 import { stories } from '../src/stories.js';
-import { audioType, maxAudioBytes, maxRecordingSeconds, maxReviewText, wavSampleRate } from '../src/review-contract.js';
+import { audioType, isAcceptedVerdict, maxAudioBytes, maxRecordingSeconds, maxReviewText, wavSampleRate } from '../src/review-contract.js';
 import { createReviewProvider, ReviewProviderError } from './review-provider.js';
 import type { ReviewProvider } from './review-provider.js';
 import { AnswerError, createStore } from './db.js';
@@ -86,32 +86,34 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
       const requestedId = transcribing ? req.query.lessonId : lessonId;
       const lesson = lessons.find(item => item.id === requestedId);
       const story = stories.find(item => item.id === requestedId);
+      const item = story ?? lesson;
       const phase: unknown = transcribing ? (req.query.phase ?? 'review') : bodyPhase;
       const rawRound = req.query.round;
       const round = transcribing
         ? typeof rawRound === 'string' && /^\d+$/.test(rawRound) ? Number(rawRound) : undefined
         : bodyRound;
-      if ((!lesson && !story) || (phase !== 'main' && phase !== 'apply' && phase !== 'review' && phase !== 'scene') ||
+      if (!item || (phase !== 'main' && phase !== 'apply' && phase !== 'review' && phase !== 'scene') ||
           !Number.isInteger(round) || (phase === 'main' || phase === 'apply' ? round !== 0 : round < 1) ||
           round > 2_147_483_646) {
         res.status(400).json({ error: 'Обновите страницу и откройте нужный вопрос.' });
         return;
       }
       const scene = phase === 'scene' ? story?.scenes[round - 1] : undefined;
-      const question = phase === 'scene' ? scene : phase === 'review' ? (story ?? lesson)?.review : lesson?.[phase];
-      const itemId = (story ?? lesson)!.id;
+      const choiceQuestion = phase === 'main' || phase === 'apply' ? lesson?.[phase] : scene;
+      const question = phase === 'review' ? item.review : choiceQuestion;
+      const itemId = item.id;
       if (!question) {
         res.status(400).json({ error: 'Такого вопроса нет. Откройте историю заново.' });
         return;
       }
       const answerPhase: Phase = phase;
 
-      if (!transcribing && phase !== 'review' && choice !== undefined && text === undefined) {
-        if (!Number.isInteger(choice) || choice < 0 || choice >= question.options.length) {
+      if (!transcribing && choiceQuestion && choice !== undefined && text === undefined) {
+        if (!Number.isInteger(choice) || choice < 0 || choice >= choiceQuestion.options.length) {
           res.status(400).json({ error: 'Выберите один из вариантов ответа.' });
           return;
         }
-        const answer = await database.answer(user, { lessonId: itemId, phase, round, choice, correct: question.correct === choice }, day);
+        const answer = await database.answer(user, { lessonId: itemId, phase, round, choice, correct: choiceQuestion.correct === choice }, day);
         res.json({ answer, progress: await progress() });
         return;
       }
@@ -128,7 +130,7 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
       const { saved, available } = await readState();
       const sendSaved = async (answer: Answer) => {
         res.json({
-          verdict: answer.correct ? 'correct' : 'incorrect',
+          verdict: ('verdict' in answer ? answer.verdict : undefined) ?? (answer.correct ? 'correct' : 'incorrect'),
           feedback: 'feedback' in answer ? answer.feedback : question.explanation,
           progress: await progress(),
         });
@@ -149,17 +151,19 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
         return;
       }
 
-      const prompt = scene ? `${scene.setting}. ${scene.lead}\nВопрос: ${scene.prompt}` : question.prompt;
-      const assessment = await provider.assess(prompt, question.criterion, answerText);
+      const prompt = scene ? `${scene.setting}\n${scene.lead}\nВопрос: ${scene.prompt}` : question.prompt;
+      const historicalApproach = scene?.options[scene.correct];
+      const assessment = await provider.assess(prompt, question.criterion, answerText, historicalApproach);
       if (assessment.verdict === 'clarify') {
         const current = await readState();
         if (current.saved) await sendSaved(current.saved);
         else res.json(assessment);
         return;
       }
+      const verdict = !story && assessment.verdict === 'alternative' ? 'correct' : assessment.verdict;
       const answer = await database.answer(user, {
         lessonId: itemId, phase, round, text: answerText,
-        feedback: assessment.feedback, correct: assessment.verdict === 'correct',
+        feedback: assessment.feedback, verdict, correct: isAcceptedVerdict(verdict),
       }, day);
       await sendSaved(answer);
     } catch (error) {
