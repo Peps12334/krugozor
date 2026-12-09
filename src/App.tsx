@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  ArrowLeft, ArrowRight, ArrowUpRight, BarChart3, BookOpen, Check,
-  ChevronRight, Clock3, Compass, Landmark, LockKeyhole, RotateCcw, X,
-} from 'lucide-react';
-import { lessons, routeTitle } from './lessons';
-import type { Lesson } from './lessons';
-import type { Answer, Phase, Progress } from '../server/db';
+import { ArrowLeft, ArrowRight, ArrowUpRight, BarChart3, BookOpen, Check, Clock3, Compass, RotateCcw, X } from 'lucide-react';
+import type { Answer, Progress } from '../server/db';
 import { QuestionReply } from './QuestionReply';
 import type { ReviewAssessment } from './review-contract';
 import { checkAnswer, getProgress, saveAnswer, telegram } from './service';
 import type { Snapshot } from './service';
+import { stories } from './stories';
+import type { Story } from './stories';
 
 const tabs = [
   { id: 'today', label: 'Сегодня', icon: Compass },
@@ -17,32 +14,40 @@ const tabs = [
   { id: 'progress', label: 'Прогресс', icon: BarChart3 },
 ] as const;
 type Tab = typeof tabs[number]['id'];
-type Activity = { lesson: Lesson; phase: Phase; round: number; answer?: Answer; assessment?: ReviewAssessment; result?: boolean };
+type Activity = { story: Story; phase: 'scene' | 'review'; round: number; answer?: Answer; assessment?: ReviewAssessment; result?: boolean };
 
 const formatDay = (day: string) => new Intl.DateTimeFormat('ru', {
   day: 'numeric', month: 'long', timeZone: 'UTC',
 }).format(new Date(day));
-const numeral = (count: number) => String(count).padStart(2, '0');
 const questionCount = (count: number) => `${count} ${count === 1 ? 'вопрос' : count < 5 ? 'вопроса' : 'вопросов'}`;
 const errorMessage = (error: unknown) =>
   error instanceof Error && error.name !== 'TypeError' ? error.message : 'Связь прервалась. Попробуйте ещё раз.';
 
-function LessonThumbnail({ lesson }: { lesson: Lesson }) {
-  return <img className="lesson-thumbnail" src={`/${lesson.illustration.file}.webp`} alt="" loading="lazy" />;
-}
-
-function RouteMeter({ count }: { count: number }) {
-  return <div className="meter" role="progressbar" aria-label="Пройдено уроков" aria-valuemin={0} aria-valuemax={lessons.length} aria-valuenow={count}>
-    {lessons.map((lesson, index) => <span key={lesson.id} className={index < count ? 'filled' : ''} />)}
+function Meter({ count, total }: { count: number; total: number }) {
+  return <div className="meter" role="progressbar" aria-label="Пройдено сцен" aria-valuemin={0} aria-valuemax={total} aria-valuenow={count}>
+    {Array.from({ length: total }, (_, index) => <span key={index} className={index < count ? 'filled' : ''} />)}
   </div>;
 }
 
-function ReviewCard({ due, onStart }: { due: number; onStart: () => void }) {
-  return <section className="review-strip">
-    <span className="tile-icon"><RotateCcw size={22} aria-hidden /></span>
-    <div><h2>Пора повторить</h2><p>{questionCount(due)} на сегодня</p></div>
-    <button className="button secondary" onClick={onStart}>Повторить <ArrowRight size={17} aria-hidden /></button>
-  </section>;
+function StoryList({ progress, onStart }: { progress: Progress; onStart: (story: Story) => void }) {
+  return <ul className="story-list">{stories.map(story => {
+    const status = progress.stories[story.id];
+    const answered = status?.answered ?? 0;
+    return <li key={story.id}>
+      <img className="story-thumbnail" src={`/${story.illustration.file}.webp`} alt="" />
+      <div className="story-summary">
+        <p className="story-era">{story.era}</p>
+        <h2 id={`story-title-${story.id}`}>{story.title}</h2>
+        <p>{story.introduction}</p>
+        {answered > 0 && <Meter count={answered} total={story.scenes.length} />}
+        <div className="story-list-action">
+          <span>{answered ? `${answered} из ${story.scenes.length} сцен` : `${story.scenes.length} сцен`}</span>
+          {status?.completed ? <span className="finished"><Check size={17} aria-hidden /> Пройдена</span> :
+            <button className="button secondary" aria-describedby={`story-title-${story.id}`} onClick={() => onStart(story)}>{answered ? 'Продолжить' : 'Начать'} <ArrowRight size={17} aria-hidden /></button>}
+        </div>
+      </div>
+    </li>;
+  })}</ul>;
 }
 
 function QuestionSource({ url }: { url: string }) {
@@ -93,15 +98,25 @@ export function App() {
   useEffect(() => {
     pageRef.current?.scrollTo(0, 0);
     if (activity) titleRef.current?.focus({ preventScroll: true });
-  }, [tab, activity?.lesson.id, activity?.phase, activity?.result]);
+  }, [tab, activity?.story.id, activity?.phase, activity?.round, activity?.result]);
+
+  const savedAnswer = activity?.answer;
+  const choiceAnswer = savedAnswer && 'choice' in savedAnswer ? savedAnswer : undefined;
+  const assessment = activity?.assessment;
+  const finalAssessment = assessment?.verdict === 'clarify' ? undefined : assessment;
+  const answered = !!(savedAnswer || finalAssessment);
+  const correct = savedAnswer?.correct ?? finalAssessment?.verdict === 'correct';
+  const feedback = savedAnswer && 'feedback' in savedAnswer ? savedAnswer.feedback : finalAssessment?.feedback;
 
   useEffect(() => {
-    if ((activity?.answer || activity?.assessment?.verdict === 'correct' || activity?.assessment?.verdict === 'incorrect') && !activity.result) feedbackRef.current?.focus();
-  }, [activity?.answer, activity?.assessment, activity?.result]);
+    if (answered && !activity?.result) feedbackRef.current?.focus();
+  }, [answered, activity?.result]);
 
-  const completed = lessons.filter(lesson => progress?.lessons[lesson.id]?.completed);
-  const next = lessons.find(lesson => !progress?.lessons[lesson.id]?.completed);
-  const due = progress?.reviews.filter(item => item.due <= progress.day) ?? [];
+  const completed = stories.filter(story => progress?.stories?.[story.id]?.completed);
+  const unfinished = stories.filter(story => !progress?.stories?.[story.id]?.completed);
+  const next = unfinished.find(story => progress?.stories?.[story.id]?.answered) ?? unfinished[0];
+  const reviews = progress?.storyReviews ?? [];
+  const due = reviews.filter(item => progress && item.due <= progress.day);
 
   function navigate(destination: Tab) {
     if (pending) return;
@@ -112,63 +127,49 @@ export function App() {
     void refresh();
   }
 
-  function start(lesson: Lesson) {
-    const main = progress?.lessons[lesson.id]?.main;
+  function start(story: Story) {
+    const round = (progress?.stories?.[story.id]?.answered ?? 0) + 1;
+    if (round > story.scenes.length) return;
     setError('');
-    setActivity({ lesson, phase: main ? 'apply' : 'main', round: 0 });
+    setActivity({ story, phase: 'scene', round });
   }
 
   function startReview(item = due[0]) {
-    const lesson = lessons.find(lesson => lesson.id === item?.lessonId);
-    if (!lesson) return;
+    const story = stories.find(candidate => candidate.id === item?.lessonId);
+    if (!story) return;
     setError('');
-    setActivity({ lesson, phase: 'review', round: item.round });
+    setActivity({ story, phase: 'review', round: item.round });
   }
 
-  async function submit(choice: number) {
-    if (!activity || activity.phase === 'review' || activity.answer || pending) return;
+  async function submitAnswer(value: number | string) {
+    if (!activity || answered || pending) return;
     revision.current++;
     setPending(true);
     setError('');
+    const { story, phase, round } = activity;
     try {
-      const response = await saveAnswer({ lessonId: activity.lesson.id, phase: activity.phase, round: activity.round, choice });
-      revision.current++;
-      setActivity({ ...activity, answer: response.answer, assessment: undefined });
-      setProgress(response.progress);
+      if (typeof value === 'number') {
+        const response = await saveAnswer({ lessonId: story.id, phase, round, choice: value });
+        setActivity({ ...activity, answer: response.answer, assessment: undefined });
+        setProgress(response.progress);
+      } else {
+        const { progress: updated, ...result } = await checkAnswer(story.id, phase, round, value);
+        setActivity({ ...activity, assessment: result });
+        if (updated) setProgress(updated);
+      }
     } catch (problem) {
       setError(errorMessage(problem));
     } finally {
+      revision.current++;
       setPending(false);
     }
   }
 
-  async function submitText(text: string) {
-    if (!activity || activity.answer || pending) return;
-    revision.current++;
-    setPending(true);
-    setError('');
-    try {
-      const { progress: updated, ...assessment } = await checkAnswer(activity.lesson.id, activity.phase, activity.round, text);
-      revision.current++;
-      setActivity({ ...activity, assessment });
-      if (updated) setProgress(updated);
-    } catch (problem) {
-      setError(errorMessage(problem));
-    } finally {
-      setPending(false);
-    }
-  }
-
-  const question = activity?.lesson[activity.phase];
-  const savedReview = progress?.reviews.find(review => review.lessonId === activity?.lesson.id);
   const isReview = activity?.phase === 'review';
-  const savedAnswer = activity?.answer;
-  const choiceAnswer = savedAnswer && 'choice' in savedAnswer ? savedAnswer : undefined;
-  const assessment = activity?.assessment;
-  const finalAssessment = assessment?.verdict === 'clarify' ? undefined : assessment;
-  const answered = !!(savedAnswer || finalAssessment);
-  const correct = savedAnswer?.correct ?? finalAssessment?.verdict === 'correct';
-  const feedback = savedAnswer && 'feedback' in savedAnswer ? savedAnswer.feedback : finalAssessment?.feedback;
+  const scene = activity?.phase === 'scene' ? activity.story.scenes[activity.round - 1] : undefined;
+  const question = isReview ? activity?.story.review : scene;
+  const savedReview = reviews.find(review => review.lessonId === activity?.story.id);
+  const nextScene = activity?.phase === 'scene' && activity.round < activity.story.scenes.length;
 
   return <>
     <header className="masthead">
@@ -182,135 +183,119 @@ export function App() {
     </header>
 
     <main className="page-scroll" ref={pageRef}>
-    <div className={`frame main ${activity ? 'activity' : ''}`}>
-      {!progress ? <section className="state-box" aria-live="polite">
-        <h1>{error ? 'Не удалось открыть Кругозор' : 'Загружаем Кругозор…'}</h1>
-        {error && <><p role="alert">{error}</p><button className="button primary" onClick={refresh}>Попробовать ещё раз</button></>}
-      </section> : activity && question ? <>
-        <button className="text-button back" onClick={() => navigate(tab)} disabled={pending}><ArrowLeft size={17} aria-hidden /> Назад</button>
-        {activity.result ? <section className="result panel">
-          <span className="result-mark">{isReview ? <RotateCcw aria-hidden /> : <Check aria-hidden />}</span>
-          <div className="eyebrow">{isReview ? 'Повторение' : 'Итог урока'}</div>
-          <h1 ref={titleRef} tabIndex={-1}>{isReview ? activity.assessment?.verdict === 'correct' ? 'Идею освежили' : 'Эту идею ещё повторим' : 'Урок завершён'}</h1>
-          <p className="takeaway">{activity.lesson.takeaway}</p>
-          {!isReview && <div className="result-progress"><p>Пройдено <strong>{completed.length} из {lessons.length}</strong></p><RouteMeter count={completed.length} /></div>}
-          <p className="schedule"><Clock3 size={18} aria-hidden /> {savedReview ? `Вернёмся к этой идее ${formatDay(savedReview.due)}.` : 'Все повторения этой идеи пройдены.'}</p>
-          <div className="actions">
-            {isReview && due.length > 0 && <button className="button primary" onClick={() => startReview()}>Следующее повторение <ArrowRight size={18} aria-hidden /></button>}
-            <button className={`button ${isReview && due.length ? 'secondary' : 'primary'}`} onClick={() => navigate('today')}>На главную <ArrowRight size={18} aria-hidden /></button>
-          </div>
-        </section> : <section className="question-panel">
-          <div className="question-meta">
-            <span className="eyebrow">{isReview ? 'Повторение' : activity.phase === 'main' ? 'Главный вопрос' : 'Применяем идею'}</span>
-            <span>{isReview ? activity.lesson.title : `Вопрос ${activity.phase === 'main' ? '1' : '2'} из 2`}</span>
-          </div>
-          {!isReview && <div className="question-line" aria-hidden><span /><span className={activity.phase === 'apply' ? 'filled' : ''} /></div>}
-          <h1 ref={titleRef} tabIndex={-1}>{question.prompt}</h1>
-          {!answered && <QuestionReply key={`${activity.lesson.id}:${activity.phase}:${activity.round}`}
-            lessonId={activity.lesson.id} phase={activity.phase} round={activity.round}
-            pending={pending} clarification={activity.assessment} onCheck={submitText} />}
-          {!isReview && (!answered || choiceAnswer) && <details className="choice-fallback" open={choiceAnswer ? true : undefined}>
-            <summary>Выбрать вариант ответа</summary>
-            <div className="answers" aria-label="Варианты ответа">
-              {question.options.map((option, index) => {
-                const right = !!choiceAnswer && question.correct === index;
-                const wrong = choiceAnswer?.choice === index && !right;
-                return <button key={option} disabled={pending || answered} className={`answer ${right ? 'right' : wrong ? 'wrong' : ''}`} onClick={() => submit(index)}>
-                  <span className="option-letter" aria-hidden>{['А', 'Б', 'В', 'Г'][index]}</span>
-                  {option}
-                  {right && <Check size={20} aria-label="Правильный вариант" />}
-                  {wrong && <X size={20} aria-label="Вы выбрали этот вариант" />}
-                </button>;
-              })}
+      <div className={`frame main ${activity ? 'activity' : ''}`}>
+        {!progress ? <section className="state-box" aria-live="polite">
+          <h1>{error ? 'Не удалось открыть Кругозор' : 'Загружаем Кругозор…'}</h1>
+          {error && <><p role="alert">{error}</p><button className="button primary" onClick={refresh}>Попробовать ещё раз</button></>}
+        </section> : activity && question ? <>
+          <button className="text-button back" onClick={() => navigate(tab)} disabled={pending}><ArrowLeft size={17} aria-hidden /> Назад</button>
+          {activity.result ? <section className="result panel">
+            <span className="result-mark">{isReview ? <RotateCcw aria-hidden /> : <Check aria-hidden />}</span>
+            <h1 ref={titleRef} tabIndex={-1}>{isReview ? correct ? 'Идею освежили' : 'Эту идею ещё повторим' : 'История пройдена'}</h1>
+            <p className="takeaway">{activity.story.takeaway}</p>
+            {!isReview && <div className="result-progress"><p>Пройдено <strong>{activity.story.scenes.length} из {activity.story.scenes.length} сцен</strong></p><Meter count={activity.story.scenes.length} total={activity.story.scenes.length} /></div>}
+            <p className="schedule"><Clock3 size={18} aria-hidden /> {savedReview ? `Вернёмся к этой идее ${formatDay(savedReview.due)}.` : 'Все повторения этой идеи пройдены.'}</p>
+            <div className="actions">
+              {isReview && due.length > 0 && <button className="button primary" onClick={() => startReview()}>Следующее повторение <ArrowRight size={18} aria-hidden /></button>}
+              <button className={`button ${isReview && due.length ? 'secondary' : 'primary'}`} onClick={() => navigate('topics')}>К историям <ArrowRight size={18} aria-hidden /></button>
             </div>
-          </details>}
-          {error && <p className="error" role="alert">{error}</p>}
-          {answered && <section className="feedback" aria-label="Объяснение">
-            <h2 tabIndex={-1} ref={feedbackRef}>{correct ? 'Верно!' : choiceAnswer ? 'Вот как это работает' : 'Есть ошибка'}</h2>
-            {feedback && feedback !== question.explanation && <p>{feedback}</p>}
-            {isReview ? <details className="review-explanation">
-              <summary>Разбор и источник</summary>
-              <p>{question.explanation}</p>
-              <QuestionSource url={question.source ?? activity.lesson.source} />
-            </details> : <>
-              <p>{question.explanation}</p>
-              <QuestionSource url={question.source ?? activity.lesson.source} />
+          </section> : <section className="question-panel">
+            <div className="question-meta">
+              <span className="eyebrow">{activity.story.title}</span>
+              <span className="nowrap">{isReview ? 'Повторение' : `Сцена ${activity.round} из ${activity.story.scenes.length}`}</span>
+            </div>
+            {scene && <>
+              <div className="scene-meter"><Meter count={answered ? activity.round : activity.round - 1} total={activity.story.scenes.length} /></div>
+              <div className="scene-opening">
+                <p id="scene-setting" className="scene-setting">{scene.setting}</p>
+                <p id="scene-lead" className="scene-lead">{scene.lead}</p>
+              </div>
             </>}
-            <button className="button primary" onClick={() => setActivity(activity.phase === 'main'
-              ? { lesson: activity.lesson, phase: 'apply', round: 0 }
-              : { ...activity, result: true })}>
-              {isReview ? 'Готово' : activity.phase === 'main' ? 'Следующий вопрос' : 'К итогам'} <ArrowRight size={18} aria-hidden />
-            </button>
+            <h1 ref={titleRef} tabIndex={-1} aria-describedby={scene ? 'scene-setting scene-lead' : undefined}>{question.prompt}</h1>
+            {!answered && <QuestionReply key={`${activity.story.id}:${activity.phase}:${activity.round}`}
+              lessonId={activity.story.id} phase={activity.phase} round={activity.round}
+              pending={pending} clarification={activity.assessment} onCheck={submitAnswer} />}
+            {!isReview && (!answered || choiceAnswer) && <details key={activity.round} className="choice-fallback" open={choiceAnswer ? true : undefined}>
+              <summary>Выбрать вариант ответа</summary>
+              <div className="answers" aria-label="Варианты ответа">
+                {question.options.map((option, index) => {
+                  const right = !!choiceAnswer && question.correct === index;
+                  const wrong = choiceAnswer?.choice === index && !right;
+                  return <button key={option} disabled={pending || answered} className={`answer ${right ? 'right' : wrong ? 'wrong' : ''}`} onClick={() => submitAnswer(index)}>
+                    <span className="option-letter" aria-hidden>{['А', 'Б', 'В', 'Г'][index]}</span>
+                    {option}
+                    {right && <Check size={20} aria-label="Правильный вариант" />}
+                    {wrong && <X size={20} aria-label="Вы выбрали этот вариант" />}
+                  </button>;
+                })}
+              </div>
+            </details>}
+            {error && <p className="error" role="alert">{error}</p>}
+            {answered && <section className="feedback" aria-label="Что произошло">
+              <h2 tabIndex={-1} ref={feedbackRef}>{correct ? 'Верно!' : 'Как это было'}</h2>
+              {feedback && feedback !== question.explanation && <p>{feedback}</p>}
+              <p>{question.explanation}</p>
+              <QuestionSource url={question.source ?? activity.story.source} />
+              <button className="button primary" onClick={() => setActivity(nextScene
+                ? { story: activity.story, phase: 'scene', round: activity.round + 1 }
+                : { ...activity, result: true })}>
+                {isReview ? 'Готово' : nextScene ? 'Следующая сцена' : 'К итогам'} <ArrowRight size={18} aria-hidden />
+              </button>
+            </section>}
           </section>}
-        </section>}
-      </> : <>
-        {error && <p className="error" role="alert">{error} <button className="text-button" onClick={refresh}>Обновить</button></p>}
-        {tab === 'today' && <>
-          <div className="page-intro today-intro"><h1>Сегодня<span>.</span></h1></div>
-          {next ? <article className="hero">
-            <div className="hero-content">
-              <div className="hero-meta"><span className="eyebrow">Вопрос дня</span><span className="duration"><Clock3 size={15} aria-hidden /> 5 минут</span></div>
-              <h2>{next.main.prompt}</h2>
-              <button className="button primary" onClick={() => start(next)}>{progress.lessons[next.id]?.main ? 'Продолжить' : 'Начать'} <ArrowRight size={20} aria-hidden /></button>
-            </div>
-            <figure className={`hero-art ${next.id === 'printing' ? 'hero-art-engraving' : ''}`}>
-              <img src={`/${next.illustration.file}.webp`} alt="" />
-              <figcaption className="image-caption"><strong>{next.illustration.caption}</strong><span>{next.era}</span></figcaption>
-            </figure>
-          </article> : <section className="state-box panel"><h2>Маршрут пройден</h2><p>Все восемь уроков позади. Возвращайся к идеям, когда придёт время повторения.</p><button className="button secondary" onClick={() => navigate('progress')}>Посмотреть прогресс <ArrowRight size={18} aria-hidden /></button></section>}
-          {due.length > 0 && <ReviewCard due={due.length} onStart={() => startReview()} />}
-          <section className="route-block">
-            <div className="section-title"><h2>Твой маршрут</h2><button className="text-button" onClick={() => navigate('topics')}>Все уроки <ArrowUpRight size={16} aria-hidden /></button></div>
-            <button className="route-card" onClick={() => navigate('topics')}>
-              <span className="tile-icon"><Landmark size={26} strokeWidth={1.7} aria-hidden /></span>
-              <div className="route-info"><strong>{routeTitle}</strong><span>История · {lessons.length} уроков</span></div>
-              <div className="route-status"><span>{completed.length} из {lessons.length} пройдено</span><RouteMeter count={completed.length} /></div>
-              <ChevronRight className="route-arrow" size={20} aria-hidden />
-            </button>
-          </section>
+        </> : <>
+          {error && <p className="error" role="alert">{error} <button className="text-button" onClick={refresh}>Обновить</button></p>}
+          {tab === 'today' && <>
+            <div className="page-intro today-intro"><h1>Сегодня<span>.</span></h1></div>
+            {next ? <article className="hero">
+              <div className="hero-content">
+                <div className="hero-meta"><span className="eyebrow">Интерактивная история</span><span className="duration">{next.scenes.length} сцен</span></div>
+                <h2>{next.title}</h2>
+                <p className="hero-intro">{next.introduction}</p>
+                <button className="button primary" onClick={() => start(next)}>{progress.stories?.[next.id]?.answered ? 'Продолжить' : 'Начать'} <ArrowRight size={20} aria-hidden /></button>
+              </div>
+              <figure className={`hero-art ${next.id === 'first-car' ? 'hero-art-engraving' : ''}`}>
+                <img src={`/${next.illustration.file}.webp`} alt="" />
+                <figcaption className="image-caption"><strong>{next.illustration.caption}</strong><span>{next.era}</span></figcaption>
+              </figure>
+            </article> : <section className="state-box panel"><h2>Обе истории пройдены</h2><p>Когда подойдёт срок, можно будет вернуться к главным идеям.</p><button className="button secondary" onClick={() => navigate('progress')}>Посмотреть прогресс <ArrowRight size={18} aria-hidden /></button></section>}
+            {due.length > 0 && <section className="review-strip">
+              <span className="tile-icon"><RotateCcw size={22} aria-hidden /></span>
+              <div><h2>Пора повторить</h2><p>{questionCount(due.length)} на сегодня</p></div>
+              <button className="button secondary" onClick={() => startReview()}>Повторить <ArrowRight size={17} aria-hidden /></button>
+            </section>}
+            <div className="story-index-link"><button className="text-button" onClick={() => navigate('topics')}>Все истории <ArrowUpRight size={17} aria-hidden /></button></div>
+          </>}
+          {tab === 'topics' && <>
+            <div className="page-intro"><h1>Темы<span>.</span></h1></div>
+            <StoryList progress={progress} onStart={start} />
+          </>}
+          {tab === 'progress' && <>
+            <div className="page-intro"><h1>Прогресс<span>.</span></h1><p>Пройдено историй: {completed.length} из {stories.length}</p></div>
+            <section className="panel content-panel">
+              <h2>Повторения</h2>
+              {!reviews.length ? <p className="muted">Первое повторение появится после прохождения истории.</p> :
+                <ul className="lesson-list">{reviews.map(item => {
+                  const story = stories.find(story => story.id === item.lessonId)!;
+                  return <li key={item.lessonId}>
+                    <span className="tile-icon"><RotateCcw size={20} aria-hidden /></span>
+                    <span className="lesson-name"><strong>{story.title}</strong><span>{item.due <= progress.day ? 'Пора повторить' : formatDay(item.due)}</span></span>
+                    {item.due <= progress.day && <button className="button secondary" onClick={() => startReview(item)}>Повторить <ArrowRight size={16} aria-hidden /></button>}
+                  </li>;
+                })}</ul>}
+            </section>
+            <div className="spaced"><StoryList progress={progress} onStart={start} /></div>
+            <details className="data-note">
+              <summary>Как хранятся данные</summary>
+              {progress.demo
+                ? <p>Локальное демо узнаёт этот браузер по случайному идентификатору в cookie. Прогресс хранится отдельно от Telegram.</p>
+                : <p>Кругозор использует ваш идентификатор Telegram, чтобы восстановить прогресс при открытии. Подтверждённый текст и результат сохраняются в базе Neon PostgreSQL. Приложение размещено на Vercel.</p>}
+              <p>Whisper на Cloudflare расшифровывает аудио, а DeepSeek через BazaarLink проверяет подтверждённый текст. Аудио в базе не хранится.</p>
+            </details>
+          </>}
         </>}
-        {tab === 'topics' && <>
-          <div className="page-intro"><div className="eyebrow"><span className="line" /> История</div><h1>Темы<span>.</span></h1><p>Маршрут из восьми уроков, от печатного станка до веба.</p></div>
-          <section className="panel content-panel">
-            <div className="section-title"><h2>{routeTitle}</h2><span className="muted nowrap">{completed.length} из {lessons.length}</span></div>
-            <RouteMeter count={completed.length} />
-            <ol className="lesson-list">
-              {lessons.map((lesson, index) => {
-                const done = progress.lessons[lesson.id]?.completed;
-                const current = next?.id === lesson.id;
-                return <li key={lesson.id}><span className="list-number">{numeral(index + 1)}</span><LessonThumbnail lesson={lesson} />
-                  <span className="lesson-name"><strong>{lesson.title}</strong><span>{lesson.era}</span></span>
-                  {done ? <span className="finished"><Check size={17} aria-hidden /> Пройден</span> : current
-                    ? <button className="button secondary" onClick={() => start(lesson)}>{progress.lessons[lesson.id]?.main ? 'Продолжить' : 'Начать'} <ArrowRight size={16} aria-hidden /></button>
-                    : <span className="locked" aria-label="Откроется после предыдущего урока" title="Откроется после предыдущего урока"><LockKeyhole size={17} aria-hidden /></span>}
-                </li>;
-              })}
-            </ol>
-          </section>
-        </>}
-        {tab === 'progress' && <>
-          <div className="page-intro"><div className="eyebrow"><span className="line" /> {completed.length} из {lessons.length} уроков</div><h1>Прогресс<span>.</span></h1><p>Пройденные уроки и расписание повторений.</p></div>
-          <section className="panel content-panel">
-            <h2>Повторения</h2>
-            <ReviewList progress={progress} onStart={startReview} />
-          </section>
-          <section className="panel content-panel spaced">
-            <h2>Пройденные уроки</h2>
-            <RouteMeter count={completed.length} />
-            {completed.length ? <ul className="lesson-list completed-list">{completed.map(lesson =>
-              <li key={lesson.id}><LessonThumbnail lesson={lesson} /><span className="lesson-name"><strong>{lesson.title}</strong><span>{lesson.takeaway}</span></span><Check className="finished" size={20} aria-label="Пройден" /></li>
-            )}</ul> : <p className="muted">Здесь появятся идеи из первого урока.</p>}
-          </section>
-          <details className="data-note">
-            <summary>Как хранятся данные</summary>
-            {progress.demo
-              ? <p>В локальном демо вместо идентификатора Telegram используется случайный идентификатор браузера в cookie. Ответы и расписание повторений сохраняются в PostgreSQL отдельно от прогресса Telegram. Whisper на Cloudflare расшифровывает аудио, а DeepSeek через BazaarLink проверяет подтверждённый текст.</p>
-              : <p>Кругозор использует ваш идентификатор Telegram, чтобы узнавать вас при новом открытии. Ответы, пройденные уроки и даты повторений сохраняются в базе Neon PostgreSQL. Приложение размещено на Vercel. Whisper на Cloudflare расшифровывает аудио, а DeepSeek через BazaarLink проверяет подтверждённый текст. Кругозор сохраняет текст проверенного ответа и результат. Аудио в базе не хранится.</p>}
-          </details>
-        </>}
-      </>}
-      {progress?.demo && !activity && <p className="demo-label">Локальное демо</p>}
-    </div>
+        {progress?.demo && !activity && <p className="demo-label">Локальное демо</p>}
+      </div>
     </main>
     <footer className="dock">
       <nav className="frame dock-inner" aria-label="Основная навигация">{tabs.map(({ id, label, icon: Icon }) =>
@@ -320,16 +305,4 @@ export function App() {
       )}</nav>
     </footer>
   </>;
-}
-
-function ReviewList({ progress, onStart }: { progress: Progress; onStart: (item: Progress['reviews'][number]) => void }) {
-  if (!progress.reviews.length) return <p className="muted">Пока нет вопросов на повторение.</p>;
-  return <ul className="lesson-list">{progress.reviews.map(item => {
-    const lesson = lessons.find(lesson => lesson.id === item.lessonId)!;
-    return <li key={item.lessonId}>
-      <span className="tile-icon"><RotateCcw size={20} aria-hidden /></span>
-      <span className="lesson-name"><strong>{lesson.title}</strong><span>{item.due <= progress.day ? 'Пора повторить' : formatDay(item.due)}</span></span>
-      {item.due <= progress.day && <button className="button secondary" onClick={() => onStart(item)}>Повторить <ArrowRight size={16} aria-hidden /></button>}
-    </li>;
-  })}</ul>;
 }

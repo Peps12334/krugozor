@@ -2,11 +2,13 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import { addDays, nextReview } from './calendar.js';
 import { lessons } from '../src/lessons.js';
+import { stories } from '../src/stories.js';
 
-export type Phase = 'main' | 'apply' | 'review';
+export type Phase = 'main' | 'apply' | 'scene' | 'review';
 export type ChoiceAnswer = { lessonId: string; phase: Phase; round: number; choice: number; correct: boolean };
 export type TextAnswer = { lessonId: string; phase: Phase; round: number; text: string; feedback: string; correct: boolean };
 export type Answer = ChoiceAnswer | TextAnswer;
+type ScheduledReview = { lessonId: string; due: string; round: number };
 type AnswerRow = { choice: number | null; correct: boolean; answer_text: string | null; feedback: string | null };
 
 function storedAnswer(lessonId: string, phase: Phase, round: number, row: AnswerRow): Answer | undefined {
@@ -18,7 +20,9 @@ function storedAnswer(lessonId: string, phase: Phase, round: number, row: Answer
 export type Progress = {
   day: string;
   lessons: Record<string, { main?: Answer; apply?: Answer; completed: boolean }>;
-  reviews: { lessonId: string; due: string; round: number }[];
+  stories: Record<string, { answered: number; completed: boolean }>;
+  reviews: ScheduledReview[];
+  storyReviews: ScheduledReview[];
 };
 
 const schema = `
@@ -28,7 +32,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS krugozor_answers (
     user_id TEXT NOT NULL REFERENCES krugozor_learners(id),
     lesson_id TEXT NOT NULL,
-    phase TEXT NOT NULL CHECK (phase IN ('main', 'apply', 'review')),
+    phase TEXT NOT NULL CHECK (phase IN ('main', 'apply', 'scene', 'review')),
     round INTEGER NOT NULL,
     choice SMALLINT,
     answer_text TEXT,
@@ -47,6 +51,14 @@ const schema = `
         ALTER COLUMN choice DROP NOT NULL,
         ADD COLUMN IF NOT EXISTS answer_text TEXT,
         ADD COLUMN IF NOT EXISTS feedback TEXT;
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM pg_constraint WHERE conrelid = 'krugozor_answers'::regclass
+        AND conname = 'krugozor_answers_phase_check'
+        AND position('scene' in pg_get_constraintdef(oid)) = 0
+    ) THEN
+      ALTER TABLE krugozor_answers DROP CONSTRAINT krugozor_answers_phase_check,
+        ADD CONSTRAINT krugozor_answers_phase_check CHECK (phase IN ('main', 'apply', 'scene', 'review'));
     END IF;
   END $$;
   CREATE TABLE IF NOT EXISTS krugozor_progress (
@@ -93,28 +105,45 @@ export function createStore(connectionString: string) {
     await ready();
     const { rows } = await pool.query<AnswerRow & {
       lesson_id: string; phase: Phase | null; round: number;
-      completed: boolean; due: string | null; review_round: number;
+      completed: boolean; due: string | null; review_round: number; scene_count: number;
     }>(`
       SELECT a.lesson_id, a.phase, a.round, a.choice, a.correct, a.answer_text, a.feedback,
-             false AS completed, NULL AS due, 0 AS review_round
+             false AS completed, NULL AS due, 0 AS review_round, 0 AS scene_count
         FROM krugozor_answers a WHERE a.user_id = $1 AND a.phase IN ('main', 'apply')
       UNION ALL
-      SELECT p.lesson_id, NULL, 0, NULL, false, NULL, NULL, true, p.review_due::text, p.review_round
+      SELECT a.lesson_id, 'scene', 0, NULL, false, NULL, NULL, false, NULL, 0, COUNT(*)::int
+        FROM krugozor_answers a WHERE a.user_id = $1 AND a.phase = 'scene'
+        GROUP BY a.lesson_id
+      UNION ALL
+      SELECT p.lesson_id, NULL, 0, NULL, false, NULL, NULL, true, p.review_due::text, p.review_round, 0
         FROM krugozor_progress p WHERE p.user_id = $1
     `, [user]);
 
-    const result: Progress = { day, lessons: Object.create(null), reviews: [] };
+    const result: Progress = { day, lessons: Object.create(null), stories: Object.create(null), reviews: [], storyReviews: [] };
     const known = new Set(lessons.map(lesson => lesson.id));
+    const storyIds = new Set(stories.map(story => story.id));
     for (const row of rows) {
-      if (!known.has(row.lesson_id)) continue;
-      const item = result.lessons[row.lesson_id] ??= { completed: false };
-      if (row.phase === 'main' || row.phase === 'apply') {
-        item[row.phase] = storedAnswer(row.lesson_id, row.phase, row.round, row);
+      if (storyIds.has(row.lesson_id)) {
+        const story = result.stories[row.lesson_id] ??= { answered: 0, completed: false };
+        if (row.phase === 'scene') story.answered = row.scene_count;
+        if (row.completed) story.completed = true;
+      } else if (known.has(row.lesson_id)) {
+        const lesson = result.lessons[row.lesson_id] ??= { completed: false };
+        if (row.phase === 'main' || row.phase === 'apply') {
+          lesson[row.phase] = storedAnswer(row.lesson_id, row.phase, row.round, row);
+        }
+        if (row.completed) lesson.completed = true;
+      } else {
+        continue;
       }
-      if (row.completed) item.completed = true;
-      if (row.due) result.reviews.push({ lessonId: row.lesson_id, due: row.due, round: row.review_round });
+      if (row.due) {
+        const target = storyIds.has(row.lesson_id) ? result.storyReviews : result.reviews;
+        target.push({ lessonId: row.lesson_id, due: row.due, round: row.review_round });
+      }
     }
-    result.reviews.sort((left, right) => left.due.localeCompare(right.due) || left.lessonId.localeCompare(right.lessonId));
+    const byDate = (left: ScheduledReview, right: ScheduledReview) => left.due.localeCompare(right.due) || left.lessonId.localeCompare(right.lessonId);
+    result.reviews.sort(byDate);
+    result.storyReviews.sort(byDate);
     return result;
   }
 
@@ -137,6 +166,23 @@ export function createStore(connectionString: string) {
 
   async function questionState(user: string, lessonId: string, phase: Phase, round: number, day: string) {
     if (phase === 'review') return reviewState(user, lessonId, round, day);
+    if (phase === 'scene') {
+      await ready();
+      const { rows: [row] } = await pool.query<AnswerRow & {
+        answered: boolean; scene_count: number;
+      }>(`
+        SELECT a.choice, a.correct, a.answer_text, a.feedback,
+               a.user_id IS NOT NULL AS answered, s.scene_count
+        FROM (SELECT COUNT(*)::int AS scene_count FROM krugozor_answers
+              WHERE user_id = $1 AND lesson_id = $2 AND phase = 'scene') s
+        LEFT JOIN krugozor_answers a ON a.user_id = $1 AND a.lesson_id = $2
+          AND a.phase = 'scene' AND a.round = $3
+      `, [user, lessonId, round]);
+      return {
+        saved: row.answered ? storedAnswer(lessonId, phase, round, row) : undefined,
+        available: row.scene_count === round - 1,
+      };
+    }
     const snapshot = await progress(user, day);
     const current = snapshot.lessons[lessonId];
     const next = lessons.find(lesson => !snapshot.lessons[lesson.id]?.completed);
@@ -144,6 +190,13 @@ export function createStore(connectionString: string) {
       saved: current?.[phase],
       available: next?.id === lessonId && (phase === 'main' || !!current?.main),
     };
+  }
+
+  async function complete(client: PoolClient, user: string, lessonId: string, day: string, correct: boolean) {
+    await client.query(`
+      INSERT INTO krugozor_progress (user_id, lesson_id, completed_on, review_due, review_anchor, review_stage)
+      VALUES ($1, $2, $3, $4, $3, $5)
+    `, [user, lessonId, day, addDays(day, correct ? 3 : 1), correct ? 1 : 0]);
   }
 
   async function write(client: PoolClient, user: string, answer: Answer, day: string): Promise<Answer> {
@@ -174,6 +227,16 @@ export function createStore(connectionString: string) {
         UPDATE krugozor_progress SET review_due = $3, review_anchor = $4, review_stage = $5, review_round = review_round + 1
         WHERE user_id = $1 AND lesson_id = $2
       `, [user, lessonId, next.due, next.anchor, next.stage]);
+    } else if (phase === 'scene') {
+      const story = stories.find(item => item.id === lessonId);
+      const { rows: [state] } = await client.query<{ answered: number; all_correct: boolean }>(`
+        SELECT COUNT(*)::int AS answered, COALESCE(bool_and(correct), true) AS all_correct
+        FROM krugozor_answers WHERE user_id = $1 AND lesson_id = $2 AND phase = 'scene'
+      `, [user, lessonId]);
+      if (!story?.scenes[round - 1] || state.answered !== round - 1) {
+        throw new AnswerError('Сначала завершите предыдущую сцену истории.');
+      }
+      if (round === story.scenes.length) await complete(client, user, lessonId, day, state.all_correct && correct);
     } else {
       const completed = await client.query<{ lesson_id: string }>(
         'SELECT lesson_id FROM krugozor_progress WHERE user_id = $1', [user],
@@ -188,11 +251,7 @@ export function createStore(connectionString: string) {
           [user, lessonId],
         );
         if (!main) throw new AnswerError('Сначала ответьте на первый вопрос.');
-        const success = main.correct && correct;
-        await client.query(`
-          INSERT INTO krugozor_progress (user_id, lesson_id, completed_on, review_due, review_anchor, review_stage)
-          VALUES ($1, $2, $3, $4, $3, $5)
-        `, [user, lessonId, day, addDays(day, success ? 3 : 1), success ? 1 : 0]);
+        await complete(client, user, lessonId, day, main.correct && correct);
       }
     }
 

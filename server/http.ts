@@ -2,6 +2,7 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'node:crypto';
 import { lessons } from '../src/lessons.js';
+import { stories } from '../src/stories.js';
 import { audioType, maxAudioBytes, maxRecordingSeconds, maxReviewText, wavSampleRate } from '../src/review-contract.js';
 import { createReviewProvider, ReviewProviderError } from './review-provider.js';
 import type { ReviewProvider } from './review-provider.js';
@@ -82,18 +83,27 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
       const progress = async () => ({ ...(await database.progress(user, day)), demo: user.startsWith('demo:') });
       const transcribing = req.query.operation === 'transcribe';
       const { lessonId, phase: bodyPhase, round: bodyRound, choice, text } = req.body ?? {};
-      const lesson = lessons.find(item => item.id === (transcribing ? req.query.lessonId : lessonId));
+      const requestedId = transcribing ? req.query.lessonId : lessonId;
+      const lesson = lessons.find(item => item.id === requestedId);
+      const story = stories.find(item => item.id === requestedId);
       const phase: unknown = transcribing ? (req.query.phase ?? 'review') : bodyPhase;
       const rawRound = req.query.round;
       const round = transcribing
         ? typeof rawRound === 'string' && /^\d+$/.test(rawRound) ? Number(rawRound) : undefined
         : bodyRound;
-      if (!lesson || (phase !== 'main' && phase !== 'apply' && phase !== 'review') ||
-          (phase === 'review' ? !Number.isInteger(round) || round < 1 || round > 2_147_483_646 : round !== 0)) {
+      if ((!lesson && !story) || (phase !== 'main' && phase !== 'apply' && phase !== 'review' && phase !== 'scene') ||
+          !Number.isInteger(round) || (phase === 'main' || phase === 'apply' ? round !== 0 : round < 1) ||
+          round > 2_147_483_646) {
         res.status(400).json({ error: 'Обновите страницу и откройте нужный вопрос.' });
         return;
       }
-      const question = lesson[phase];
+      const scene = phase === 'scene' ? story?.scenes[round - 1] : undefined;
+      const question = phase === 'scene' ? scene : phase === 'review' ? (story ?? lesson)?.review : lesson?.[phase];
+      const itemId = (story ?? lesson)!.id;
+      if (!question) {
+        res.status(400).json({ error: 'Такого вопроса нет. Откройте историю заново.' });
+        return;
+      }
       const answerPhase: Phase = phase;
 
       if (!transcribing && phase !== 'review' && choice !== undefined && text === undefined) {
@@ -101,7 +111,7 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
           res.status(400).json({ error: 'Выберите один из вариантов ответа.' });
           return;
         }
-        const answer = await database.answer(user, { lessonId: lesson.id, phase, round, choice, correct: question.correct === choice }, day);
+        const answer = await database.answer(user, { lessonId: itemId, phase, round, choice, correct: question.correct === choice }, day);
         res.json({ answer, progress: await progress() });
         return;
       }
@@ -114,15 +124,15 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
         return;
       }
 
-      const readState = () => database.questionState(user, lesson.id, answerPhase, round, day);
+      const readState = () => database.questionState(user, itemId, answerPhase, round, day);
       const { saved, available } = await readState();
-      async function sendSaved(answer: Answer) {
+      const sendSaved = async (answer: Answer) => {
         res.json({
           verdict: answer.correct ? 'correct' : 'incorrect',
           feedback: 'feedback' in answer ? answer.feedback : question.explanation,
           progress: await progress(),
         });
-      }
+      };
 
       if (saved && !transcribing) {
         await sendSaved(saved);
@@ -131,7 +141,7 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
       if (saved) throw new AnswerError('Ответ уже сохранён. Обновите страницу, чтобы продолжить.');
       if (!available) throw new AnswerError(phase === 'review'
         ? 'Этот вопрос пока недоступен. Обновите список повторений.'
-        : 'Этот вопрос пока недоступен. Продолжите урок по порядку.');
+        : 'Этот вопрос пока недоступен. Продолжите по порядку.');
 
       if (transcribing) {
         const transcript = await provider.transcribe(new Uint8Array(req.body), 'audio/wav');
@@ -139,7 +149,8 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
         return;
       }
 
-      const assessment = await provider.assess(question.prompt, question.criterion, answerText);
+      const prompt = scene ? `${scene.setting}. ${scene.lead}\nВопрос: ${scene.prompt}` : question.prompt;
+      const assessment = await provider.assess(prompt, question.criterion, answerText);
       if (assessment.verdict === 'clarify') {
         const current = await readState();
         if (current.saved) await sendSaved(current.saved);
@@ -147,7 +158,7 @@ export function createLearnApp(options: { store?: Store; now?: () => Date; revie
         return;
       }
       const answer = await database.answer(user, {
-        lessonId: lesson.id, phase, round, text: answerText,
+        lessonId: itemId, phase, round, text: answerText,
         feedback: assessment.feedback, correct: assessment.verdict === 'correct',
       }, day);
       await sendSaved(answer);
