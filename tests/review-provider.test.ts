@@ -34,7 +34,7 @@ test('Cloudflare Whisper получает аудио, а DeepSeek — тольк
     assert.equal(url, 'https://api.bazaarlink.ai/v1/chat/completions');
     assert.equal(headers.get('Authorization'), 'Bearer test-deepseek-token');
     assert.equal(headers.get('X-Free-Fallback'), 'false');
-    assert.equal(body.model, 'deepseek/deepseek-flash-free');
+    assert.equal(body.model, 'deepseek/deepseek-flash-free:free');
     assert.deepEqual(JSON.parse(body.messages[1].content), {
       question: lessons[0].review.prompt, criterion: lessons[0].review.criterion, answer: 'Использовать станок',
     });
@@ -54,6 +54,7 @@ test('Cloudflare Whisper получает аудио, а DeepSeek — тольк
   assert.ok(lessons.every(lesson => [lesson.main, lesson.apply, lesson.review].every(question => question.criterion.length > 10)));
   const text = await provider.transcribe(new Uint8Array([0, 0, 0, 1]), 'audio/wav');
   assert.equal(text, 'Использовать станок');
+  process.env.CLOUDFLARE_API_TOKEN = '';
   const { prompt, criterion } = lessons[0].review;
   assert.deepEqual(await provider.assess(prompt, criterion, text), {
     verdict: 'clarify', feedback: 'Как именно вы подготовите форму?',
@@ -89,4 +90,53 @@ test('DeepSeek получает исторический ориентир и м�
   assert.deepEqual(await provider.assess(scene.prompt, scene.criterion, 'Использовать сетку', approach), {
     verdict: 'alternative', feedback: 'Сетка помогает перенести пропорции по частям.',
   });
+});
+
+test('после тайм-аута или лимита DeepSeek Cloudflare проверяет тот же текст', async (t) => {
+  for (const [name, value] of Object.entries({
+    CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32),
+    CLOUDFLARE_API_TOKEN: 'test-workers-token',
+    BAZAARLINK_API_KEY: 'test-deepseek-token',
+  })) {
+    const previous = process.env[name];
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+    process.env[name] = value;
+  }
+  const scene = stories[0].scenes[0];
+  const historicalApproach = scene.options[scene.correct];
+  const answer = 'Использовать сетку для переноса пропорций';
+  let mode: 'timeout' | 'limit' | 'clarify' = 'timeout';
+  let fallbacks = 0;
+  const provider = createReviewProvider(async (url, init) => {
+    const request = JSON.parse(String(init?.body));
+    assert.equal('audio' in request, false);
+    assert.deepEqual(JSON.parse(request.messages[1].content), {
+      question: scene.prompt, criterion: scene.criterion, answer, historicalApproach,
+    });
+    if (url === 'https://api.bazaarlink.ai/v1/chat/completions') {
+      assert.equal(new Headers(init?.headers).get('X-Free-Fallback'), 'false');
+      if (mode === 'timeout') throw new DOMException('Timed out', 'TimeoutError');
+      if (mode === 'limit') return new Response(null, { status: 429 });
+      return Response.json({ choices: [{
+        finish_reason: 'stop', message: { content: '{"verdict":"clarify","feedback":"Как именно?"}' },
+      }] });
+    }
+    fallbacks++;
+    assert.equal(url, `https://api.cloudflare.com/client/v4/accounts/${'a'.repeat(32)}/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast`);
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer test-workers-token');
+    assert.equal(request.response_format.type, 'json_schema');
+    return Response.json({ success: true, result: { response: {
+      verdict: 'alternative', feedback: 'Сетка поможет сохранить пропорции.',
+    } } });
+  });
+  const assess = () => provider.assess(scene.prompt, scene.criterion, answer, historicalApproach);
+  assert.equal((await assess()).verdict, 'alternative');
+  mode = 'limit';
+  assert.equal((await assess()).verdict, 'alternative');
+  mode = 'clarify';
+  assert.equal((await assess()).verdict, 'clarify');
+  assert.equal(fallbacks, 2);
 });
